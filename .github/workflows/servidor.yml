@@ -1,0 +1,21 @@
+name: Servidor
+
+on:
+  push:
+    branches: [main]
+    paths: ['servidor/**', '.github/workflows/servidor.yml']
+  workflow_dispatch:
+
+jobs:
+  testar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Conferir o código
+        working-directory: servidor
+        run: for f in src/*.js; do node --check "$f"; done
+      - name: Construir a imagem
+        run: docker build -t sol ./servidor

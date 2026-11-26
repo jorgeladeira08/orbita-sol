@@ -1,0 +1,545 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.orbita.sol
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+private val Indigo = Color(0xFF1F2150)
+private val Sun = Color(0xFFFFC42E)
+private val Coral = Color(0xFFFF5A36)
+private val Ink = Color(0xFF191A33)
+private val Mut = Color(0xFF5D5F78)
+private val Panel = Color(0xFFF6F4FB)
+private val Line = Color(0xFFE6E3EF)
+private val Ok = Color(0xFF2F8A5B)
+
+private fun priColor(p: String) = when (p) { "alta" -> Color(0xFFE0412B); "media" -> Color(0xFFC98200); else -> Color(0xFF4F6FA8) }
+private fun priName(p: String) = when (p) { "alta" -> "Alta"; "media" -> "Média"; else -> "Baixa" }
+private fun srcName(s: String) = when (s) { "outlook" -> "Outlook"; "teams" -> "Teams"; "whatsapp" -> "WhatsApp"; "sol" -> "Sol"; else -> s }
+private fun rank(p: String) = when (p) { "alta" -> 0; "media" -> 1; else -> 2 }
+private fun agora() = SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(Date())
+
+class MainActivity : ComponentActivity(), SolVoice.Listener {
+
+    private lateinit var voice: SolVoice
+    private var hoje by mutableStateOf<Hoje?>(null)
+    private var erro by mutableStateOf<String?>(null)
+    private val chat = mutableStateListOf<Msg>()
+    private var vstate by mutableStateOf("")
+    private var partial by mutableStateOf("")
+    private var tab by mutableIntStateOf(0)
+
+    private val perms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+    private val scan = registerForActivityResult(ScanContract()) { r -> r.contents?.let { pair(Uri.parse(it)) } }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        voice = SolVoice(this, lifecycleScope, this)
+        val need = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
+        if (need.any { !granted(it) }) perms.launch(need.toTypedArray())
+        if (!Prefs.configured(this)) tab = 3
+        intent?.data?.let { pair(it) }
+        if (Prefs.configured(this)) SolService.start(this)
+        setContent {
+            MaterialTheme(colorScheme = lightColorScheme(primary = Indigo, secondary = Coral, background = Color.White, surface = Color.White)) { Tela() }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume(); refresh(); loadChat()
+        // Com o app aberto, o Android permite religar o microfone da frase de chamada
+        if (Prefs.configured(this) && hoje?.ativa != false) { SolService.start(this); SolService.send(this, SolService.RECARREGAR) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.data?.let { pair(it) }
+    }
+
+    /** Pareamento: orbita://parear?s=https://servidor&t=token (QR Code do painel). */
+    private fun pair(uri: Uri) {
+        if (uri.scheme != "orbita" || uri.host != "parear") { toast("Este QR Code não é do painel da Sol"); return }
+        val server = uri.getQueryParameter("s").orEmpty()
+        val token = uri.getQueryParameter("t").orEmpty()
+        if (!server.startsWith("http") || token.isBlank()) { toast("QR Code incompleto"); return }
+        Prefs.save(this, server, token)
+        toast("Conectado ao seu servidor!")
+        tab = 0
+        refresh(); loadChat()
+        SolService.stop(this); SolService.start(this)
+    }
+    override fun onDestroy() { voice.release(); super.onDestroy() }
+
+    private fun granted(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+
+    private fun refresh() {
+        if (!Prefs.configured(this)) return
+        lifecycleScope.launch {
+            try { hoje = Api(this@MainActivity).hoje(); erro = null } catch (e: Exception) { erro = e.message }
+        }
+    }
+
+    private fun loadChat() {
+        if (!Prefs.configured(this)) return
+        lifecycleScope.launch { runCatching { Api(this@MainActivity).conversa() }.onSuccess { chat.clear(); chat.addAll(it) } }
+    }
+
+    private fun acao(id: Long, a: String, para: String? = null) = lifecycleScope.launch {
+        try { Api(this@MainActivity).acao(id, a, para) } catch (e: Exception) { toast(e.message) }
+        refresh()
+    }
+
+    private fun setGestao(on: Boolean) = lifecycleScope.launch {
+        try { Api(this@MainActivity).gestao(on) } catch (e: Exception) { toast(e.message) }
+        if (on) SolService.start(this@MainActivity) else SolService.stop(this@MainActivity)
+        refresh()
+    }
+
+    private fun temaTarefa(id: Long) = lifecycleScope.launch {
+        try { Api(this@MainActivity).temaParaTarefa(id); toast("Virou tarefa") } catch (e: Exception) { toast(e.message) }
+        refresh()
+    }
+
+    private fun toast(m: String?) = Toast.makeText(this, m ?: "Erro", Toast.LENGTH_SHORT).show()
+
+    /** Botão do microfone: ouve, manda para a Sol e fala a resposta. */
+    private fun talk() {
+        if (vstate == "ouvindo") { voice.stopListening(); return }
+        if (vstate.isNotEmpty()) { voice.stopSpeaking(); vstate = ""; return }
+        if (!granted(Manifest.permission.RECORD_AUDIO)) { perms.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); return }
+        SolService.send(this, SolService.PAUSAR)
+        tab = 2; partial = ""
+        lifecycleScope.launch { delay(200); voice.listen() }
+    }
+
+    private fun sendText(t: String) {
+        if (t.isBlank()) return
+        chat.add(Msg("eu", t, agora()))
+        voice.ask(t)
+    }
+
+    // Respostas da voz
+    override fun onState(state: String) { vstate = state }
+    override fun onPartial(text: String) { partial = text }
+    override fun onHeard(text: String) { partial = ""; chat.add(Msg("eu", text, agora())) }
+    override fun onReply(text: String, fontes: List<String>) {
+        chat.add(Msg("sol", text + if (fontes.isNotEmpty()) "\n\nFontes: " + fontes.joinToString("  ·  ") else "", agora()))
+        refresh()
+    }
+    override fun onError(msg: String) { chat.add(Msg("sol", msg, agora())) }
+    override fun onDone() { vstate = ""; partial = ""; SolService.send(this, SolService.RETOMAR) }
+
+    private fun openUrl(u: String) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } }
+
+    private fun openFullScreenSettings() {
+        val i = if (Build.VERSION.SDK_INT >= 34) Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName"))
+        else Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        runCatching { startActivity(i) }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun askBattery() {
+        runCatching { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
+    }
+
+    /* ======================= Telas ======================= */
+
+    @Composable
+    private fun Tela() {
+        var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(Unit) {
+            var n = 0
+            while (true) { delay(1000); now = System.currentTimeMillis(); n++; if (n % 60 == 0) refresh() }
+        }
+        val altas = hoje?.tarefas?.count { !it.feita && it.importancia == "alta" } ?: 0
+        Scaffold(
+            containerColor = Color.White,
+            bottomBar = {
+                NavigationBar(containerColor = Color.White) {
+                    listOf("Meu dia", "Alertas", "Conversar", "Ajustes").forEachIndexed { i, label ->
+                        NavigationBarItem(
+                            selected = tab == i,
+                            onClick = { tab = i; if (i == 2) loadChat() },
+                            icon = { Box(Modifier.size(width = 22.dp, height = 4.dp).background(if (tab == i) Coral else Color.Transparent, RoundedCornerShape(2.dp))) },
+                            label = { Text(if (i == 1 && altas > 0) "$label ($altas)" else label, fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                        )
+                    }
+                }
+            },
+        ) { pad ->
+            Column(Modifier.padding(pad).fillMaxSize()) {
+                Header(now)
+                Box(Modifier.weight(1f)) {
+                    when (tab) { 0 -> Dia(now); 1 -> Alertas(); 2 -> Conversa(); else -> Ajustes() }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Header(now: Long) {
+        val h = hoje
+        val p = if (h?.ativa == false) "folga" else h?.periodo ?: "manha"
+        val brush = when (p) {
+            "manha" -> Brush.verticalGradient(listOf(Color(0xFFFF9A4D), Sun))
+            "tarde" -> Brush.verticalGradient(listOf(Color(0xFF2F6FD6), Color(0xFF79B6F2)))
+            "noite" -> Brush.verticalGradient(listOf(Color(0xFF14153A), Color(0xFF3A3577)))
+            else -> Brush.verticalGradient(listOf(Color(0xFF4A4B63), Color(0xFF77788F)))
+        }
+        Column(Modifier.fillMaxWidth().background(brush).padding(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth().background(Color(0x22000000), RoundedCornerShape(14.dp)).padding(start = 12.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val left = (((h?.proximaLeitura ?: 0L) - now).coerceAtLeast(0L)) / 1000
+                Text(
+                    if (h?.ativa != false) "Gestão ativa · próxima leitura em %02d:%02d".format(left / 60, left % 60) else "Modo folga · leitura pausada",
+                    color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                )
+                Switch(checked = h?.ativa ?: true, onCheckedChange = { setGestao(it) })
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(h?.titulo ?: "Oi! Eu sou a Sol", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+            Text(h?.texto ?: erro ?: if (Prefs.configured(this@MainActivity)) "Conectando…" else "Vamos configurar? Abra Ajustes.", color = Color.White, fontSize = 15.sp)
+            if (erro != null && h != null) Text("Sem conexão agora: $erro", color = Color.White, fontSize = 12.sp)
+            Text(
+                if (Prefs.wakeOn(this@MainActivity)) "Diga \"${Prefs.wakePhrase(this@MainActivity)}\" ou toque no microfone" else "Toque no microfone para falar comigo",
+                color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 8.dp).background(Color(0x33FFFFFF), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 3.dp),
+            )
+        }
+    }
+
+    @Composable
+    private fun Secao(t: String, extra: String = "") {
+        Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
+            Text(t, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp, color = Ink, modifier = Modifier.weight(1f))
+            if (extra.isNotEmpty()) Text(extra, fontSize = 12.sp, color = Mut)
+        }
+    }
+
+    @Composable
+    private fun PriTag(p: String) {
+        Text(priName(p), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold,
+            modifier = Modifier.background(priColor(p), RoundedCornerShape(8.dp)).padding(horizontal = 7.dp, vertical = 1.dp))
+    }
+
+    @Composable
+    private fun Vazio() {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(erro ?: "Carregando…", color = Mut)
+        }
+    }
+
+    @Composable
+    private fun Dia(now: Long) {
+        val h = hoje ?: run { Vazio(); return }
+        val endOfDay = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59) }.timeInMillis
+        LazyColumn(contentPadding = PaddingValues(16.dp)) {
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("outlook", "teams", "whatsapp").forEach { k ->
+                        Column(Modifier.weight(1f).border(1.dp, Line, RoundedCornerShape(14.dp)).padding(10.dp)) {
+                            Text(srcName(k), fontSize = 12.sp, color = Mut, fontWeight = FontWeight.Bold)
+                            Text("${h.contagem[k] ?: 0}", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Ink)
+                            Text("lidas hoje", fontSize = 12.sp, color = Mut)
+                        }
+                    }
+                }
+            }
+            item { Secao("Temas encontrados hoje", "emails e conversas") }
+            if (h.temas.isEmpty()) item { Text("Nada novo ainda. Eu leio tudo a cada 10 minutos.", color = Mut, fontSize = 14.sp) }
+            items(h.temas, key = { "t" + it.id }) { t ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(t.tema, fontWeight = FontWeight.Bold, color = Ink)
+                        Text(t.fontes, fontSize = 12.sp, color = Mut, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (t.podeCriar) TextButton(onClick = { temaTarefa(t.id) }) { Text("Criar tarefa", color = Coral, fontWeight = FontWeight.Bold) }
+                    else Text(t.status, fontSize = 12.sp, color = Ok, fontWeight = FontWeight.Bold)
+                }
+                HorizontalDivider(color = Line)
+            }
+            item { Secao("Agenda de hoje") }
+            if (h.agenda.isEmpty()) item { Text("Sem compromissos hoje.", color = Mut, fontSize = 14.sp) }
+            items(h.agenda) { e ->
+                val past = e.ms < now
+                Row(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+                    Text(e.inicio, fontWeight = FontWeight.ExtraBold, color = if (past) Mut else if (e.tipo == "prazo") Coral else Ink, modifier = Modifier.width(58.dp))
+                    Column {
+                        Text(e.titulo, fontWeight = FontWeight.Bold, color = if (past) Mut else Ink)
+                        Text(e.detalhe, fontSize = 12.sp, color = Mut)
+                    }
+                }
+                HorizontalDivider(color = Line)
+            }
+            item { Secao("Tarefas e prazos", "${h.tarefas.count { !it.feita }} pendentes") }
+            items(h.tarefas, key = { it.id }) { t ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
+                    Checkbox(checked = t.feita, onCheckedChange = { acao(t.id, if (it) "concluir" else "reabrir") })
+                    Column(Modifier.weight(1f).padding(top = 10.dp)) {
+                        Text(t.titulo, fontWeight = FontWeight.Bold, color = if (t.feita) Mut else Ink,
+                            textDecoration = if (t.feita) TextDecoration.LineThrough else TextDecoration.None)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
+                            PriTag(t.importancia)
+                            Text("  ${srcName(t.origem)}${if (t.de.isNotBlank()) " · " + t.de else ""}", fontSize = 12.sp, color = Mut, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(t.prazo + if (t.adiada) " · adiada por você" else "", fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                            color = if (t.prazo.startsWith("Atrasada")) priColor("alta") else Ink)
+                        if (!t.feita) TextButton(onClick = { acao(t.id, "adiar", if (t.prazoMs in 1..endOfDay) "amanha" else "segunda") },
+                            contentPadding = PaddingValues(0.dp)) { Text("Deixar para depois", fontSize = 13.sp, color = Indigo) }
+                    }
+                }
+                HorizontalDivider(color = Line)
+            }
+        }
+    }
+
+    private data class AlertItem(val titulo: String, val origem: String, val de: String, val importancia: String, val motivo: String)
+
+    @Composable
+    private fun Alertas() {
+        val h = hoje ?: run { Vazio(); return }
+        var filtro by remember { mutableStateOf("todas") }
+        val all = h.tarefas.filter { !it.feita }.map { AlertItem(it.titulo, it.origem, it.de, it.importancia, "${it.motivo} · ${it.prazo}") } +
+            h.avisos.map { AlertItem(it.titulo, it.origem, it.de, it.importancia, it.motivo) }
+        val shown = all.filter { filtro == "todas" || it.importancia == filtro }.sortedBy { rank(it.importancia) }
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("todas" to "Todas", "alta" to "Alta", "media" to "Média", "baixa" to "Baixa").forEach { (k, n) ->
+                        val c = if (k == "todas") all.size else all.count { it.importancia == k }
+                        FilterChip(selected = filtro == k, onClick = { filtro = k }, label = { Text("$n $c", fontWeight = FontWeight.Bold) })
+                    }
+                }
+            }
+            if (shown.isEmpty()) item { Text("Nada nesta importância. Tudo sob controle!", color = Mut) }
+            items(shown) { a ->
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(Panel, RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))) {
+                    Box(Modifier.width(5.dp).fillMaxHeight().background(priColor(a.importancia)))
+                    Column(Modifier.padding(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PriTag(a.importancia)
+                            Text("  ${srcName(a.origem)}${if (a.de.isNotBlank()) " · " + a.de else ""}", fontSize = 12.sp, color = Mut, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(a.titulo, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.padding(top = 3.dp))
+                        Text(a.motivo, fontSize = 13.sp, color = Mut)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Conversa() {
+        var txt by remember { mutableStateOf("") }
+        val list = rememberLazyListState()
+        LaunchedEffect(chat.size) { if (chat.isNotEmpty()) list.animateScrollToItem(chat.size - 1) }
+        Column(Modifier.fillMaxSize()) {
+            LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (chat.isEmpty()) item {
+                    Text("Toque no microfone e peça o que quiser: como está meu dia, o que a Marina pediu, pesquise algo na internet, crie ou adie tarefas.", color = Mut)
+                }
+                items(chat) { m ->
+                    val eu = m.quem == "eu"
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (eu) Arrangement.End else Arrangement.Start) {
+                        Column(Modifier.widthIn(max = 300.dp).background(if (eu) Indigo else Panel, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 9.dp)) {
+                            Text(m.texto, color = if (eu) Color.White else Ink, fontSize = 15.sp)
+                            Text((if (eu) "Você" else "Sol") + " · " + m.hora, fontSize = 11.sp, color = if (eu) Color(0xFFC9CBEE) else Mut)
+                        }
+                    }
+                }
+            }
+            if (vstate.isNotEmpty()) {
+                Text(
+                    when (vstate) { "ouvindo" -> "Tô ouvindo… $partial"; "pensando" -> "Pensando…"; else -> "Falando… (toque no botão para parar)" },
+                    Modifier.fillMaxWidth().background(Indigo).padding(12.dp), color = Color.White, fontWeight = FontWeight.Bold,
+                )
+            }
+            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = txt, onValueChange = { txt = it }, modifier = Modifier.weight(1f),
+                    placeholder = { Text("Fale ou digite para a Sol") }, maxLines = 3, shape = RoundedCornerShape(22.dp))
+                if (txt.isBlank()) {
+                    FloatingActionButton(onClick = { talk() }, containerColor = if (vstate.isNotEmpty()) Coral else Sun, contentColor = Indigo, shape = CircleShape) {
+                        Text(if (vstate.isNotEmpty()) "■" else "🎙", fontSize = 20.sp)
+                    }
+                } else {
+                    FloatingActionButton(onClick = { val t = txt.trim(); txt = ""; sendText(t) }, containerColor = Indigo, contentColor = Color.White, shape = CircleShape) {
+                        Text("➤", fontSize = 18.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Ajustes() {
+        val ctx = this@MainActivity
+        var server by remember { mutableStateOf(Prefs.server(ctx)) }
+        var token by remember { mutableStateOf(Prefs.token(ctx)) }
+        var frase by remember { mutableStateOf(Prefs.wakePhrase(ctx)) }
+        var wake by remember { mutableStateOf(Prefs.wakeOn(ctx)) }
+        var manual by remember { mutableStateOf(false) }
+        var msg by remember { mutableStateOf("") }
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item { Secao("Conectar ao seu servidor") }
+            item {
+                Text(if (Prefs.configured(ctx)) "Conectado a ${Prefs.server(ctx)}" else "Abra o painel no computador › Conexões e escaneie o QR Code.",
+                    fontSize = 14.sp, color = if (Prefs.configured(ctx)) Ok else Ink)
+            }
+            item {
+                Button(onClick = {
+                    scan.launch(ScanOptions().setPrompt("Aponte para o QR Code do painel").setBeepEnabled(false).setOrientationLocked(false))
+                }, colors = ButtonDefaults.buttonColors(containerColor = Indigo)) { Text("Escanear QR do painel") }
+            }
+            item { TextButton(onClick = { manual = !manual }) { Text(if (manual) "Fechar configuração manual" else "Configurar sem QR Code", color = Indigo) } }
+            if (manual) {
+                item { OutlinedTextField(server, { server = it }, Modifier.fillMaxWidth(), label = { Text("Endereço do servidor (https://…)") }, singleLine = true) }
+                item {
+                    OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), label = { Text("Token do celular") },
+                        singleLine = true, visualTransformation = PasswordVisualTransformation())
+                }
+                item {
+                    OutlinedButton(onClick = {
+                        Prefs.save(ctx, server, token)
+                        msg = "Testando conexão…"
+                        lifecycleScope.launch {
+                            msg = try { hoje = Api(ctx).hoje(); erro = null; loadChat(); SolService.stop(ctx); SolService.start(ctx); "Conectado ao servidor ✓" }
+                            catch (e: Exception) { "Não conectou: ${e.message}" }
+                        }
+                    }) { Text("Salvar e testar") }
+                }
+                if (msg.isNotEmpty()) item { Text(msg, fontSize = 14.sp, color = Ink) }
+            }
+
+            item { Secao("Chamar a Sol pela voz") }
+            item {
+                OutlinedTextField(frase, { frase = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Frase de chamada (ex.: Ei, Sol)") })
+            }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Ficar ouvindo a frase, mesmo com a tela apagada", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Ink)
+                    Switch(checked = wake, onCheckedChange = {
+                        wake = it
+                        Prefs.setWakeOn(ctx, it)
+                        if (it && !granted(Manifest.permission.RECORD_AUDIO)) perms.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                        SolService.send(ctx, SolService.RECARREGAR)
+                    })
+                }
+            }
+            item {
+                OutlinedButton(onClick = {
+                    Prefs.setPhrase(ctx, frase)
+                    SolService.send(ctx, SolService.RECARREGAR)
+                    toast("Frase salva: ${Prefs.wakePhrase(ctx)}")
+                }) { Text("Salvar frase") }
+            }
+            item {
+                Text(if (VoskModel.ready(ctx)) "A frase é reconhecida dentro do celular; nenhum áudio sai daqui até você chamar."
+                    else "Na primeira vez, baixo a voz de chamada (uns 30 MB). Prefira estar no Wi-Fi.",
+                    fontSize = 13.sp, color = Mut)
+            }
+
+            item { Secao("Alertas") }
+            item { OutlinedButton(onClick = { openFullScreenSettings() }) { Text("Permitir alerta em tela cheia") } }
+            item { OutlinedButton(onClick = { askBattery() }) { Text("Não economizar bateria com a Sol") } }
+            item {
+                OutlinedButton(onClick = {
+                    Notifier.show(ctx, mapOf("nivel" to "alta", "titulo" to "Teste de alerta", "texto" to "É assim que a Sol chama sua atenção."))
+                }) { Text("Testar alerta alto") }
+            }
+            item {
+                Text("O alerta alto toca o som curto da Sol no volume de alarme, então aparece mesmo com o celular no silencioso. Média e baixa chegam como notificação comum.",
+                    fontSize = 13.sp, color = Mut)
+            }
+
+            item { Secao("App") }
+            item { Text("Versão ${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = Mut) }
+            if (BuildConfig.REPO.isNotBlank()) item {
+                OutlinedButton(onClick = { openUrl("https://github.com/${BuildConfig.REPO}/releases/latest/download/Sol.apk") }) { Text("Baixar a versão mais nova") }
+            }
+        }
+    }
+}

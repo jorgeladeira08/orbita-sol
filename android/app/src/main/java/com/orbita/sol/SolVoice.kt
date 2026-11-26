@@ -1,0 +1,178 @@
+package com.orbita.sol
+
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.util.Base64
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.util.Calendar
+import java.util.Locale
+
+/**
+ * Ouve você (reconhecimento de fala do Android), manda para a Sol no servidor
+ * e toca a resposta com a voz neural (ou a voz do Android, se não houver).
+ */
+class SolVoice(private val ctx: Context, private val scope: CoroutineScope, private val listener: Listener) {
+
+    interface Listener {
+        fun onState(state: String) {}          // ouvindo, pensando, falando
+        fun onPartial(text: String) {}
+        fun onHeard(text: String) {}
+        fun onReply(text: String, fontes: List<String>) {}
+        fun onError(msg: String) {}
+        fun onDone() {}                         // terminou o ciclo (com ou sem erro)
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var recognizer: SpeechRecognizer? = null
+    private var player: MediaPlayer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    init {
+        tts = TextToSpeech(ctx) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) tts?.language = Locale("pt", "BR")
+        }
+    }
+
+    fun listen() {
+        if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
+            listener.onError("O reconhecimento de voz não está disponível neste celular"); listener.onDone(); return
+        }
+        stopSpeaking()
+        recognizer?.destroy()
+        recognizer = SpeechRecognizer.createSpeechRecognizer(ctx).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) { listener.onState("ouvindo") }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() { listener.onState("pensando") }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onPartialResults(b: Bundle?) {
+                    b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { listener.onPartial(it) }
+                }
+                override fun onResults(b: Bundle?) {
+                    val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                    val clean = stripWake(text)
+                    if (clean.isBlank()) { listener.onError("Não entendi. Toque e fale de novo."); listener.onDone() }
+                    else { listener.onHeard(clean); ask(clean) }
+                }
+                override fun onError(error: Int) {
+                    listener.onError(
+                        when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Não ouvi nada. Pode repetir?"
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Permita o microfone para a Sol"
+                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Sem internet para entender a voz"
+                            else -> "O microfone falhou (código $error)"
+                        }
+                    )
+                    listener.onDone()
+                }
+            })
+            startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            })
+        }
+    }
+
+    fun stopListening() { recognizer?.stopListening() }
+
+    /** Manda o texto para a Sol e fala a resposta. */
+    fun ask(text: String, speak: Boolean = true) {
+        listener.onState("pensando")
+        scope.launch {
+            try {
+                val r = JSONObject(Api(ctx).post("/api/app/sol", JSONObject().put("texto", text).put("audio", speak)))
+                val reply = r.optString("texto")
+                val fontesArr = r.optJSONArray("fontes")
+                val fontes = if (fontesArr == null) emptyList() else (0 until fontesArr.length()).map { fontesArr.getString(it) }
+                listener.onReply(reply, fontes)
+                if (!speak) { listener.onDone(); return@launch }
+                val audio = if (r.isNull("audio")) "" else r.optString("audio")
+                if (audio.isNotEmpty()) playMp3(Base64.decode(audio, Base64.DEFAULT))
+                else speakLocal(reply, r.optString("humor"))
+            } catch (e: Exception) {
+                listener.onError(e.message ?: "Não consegui falar com o servidor"); listener.onDone()
+            }
+        }
+    }
+
+    private suspend fun playMp3(bytes: ByteArray) {
+        val f = File(ctx.cacheDir, "sol_resposta.mp3")
+        withContext(Dispatchers.IO) { f.writeBytes(bytes) }
+        player?.release()
+        player = MediaPlayer().apply {
+            setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            setDataSource(f.absolutePath)
+            setOnCompletionListener { listener.onDone(); it.release(); if (player === it) player = null }
+            setOnErrorListener { mp, _, _ -> listener.onDone(); mp.release(); if (player === mp) player = null; true }
+            prepare()
+            start()
+        }
+        listener.onState("falando")
+    }
+
+    /** Voz do próprio Android: tom e ritmo mais jovens, variando com a hora e o momento. */
+    private fun speakLocal(text: String, humor: String) {
+        val t = tts
+        if (!ttsReady || t == null) { listener.onDone(); return }
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val (rate, pitch) = when {
+            humor == "apoio" -> 0.95f to 1.1f
+            humor == "elogio" -> 1.12f to 1.3f
+            h in 5..11 -> 1.1f to 1.25f
+            h in 12..17 -> 1.05f to 1.18f
+            else -> 0.98f to 1.1f
+        }
+        t.setSpeechRate(rate); t.setPitch(pitch)
+        t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) { main.post { listener.onDone() } }
+            @Deprecated("Deprecated in Java")
+            override fun onError(id: String?) { main.post { listener.onDone() } }
+        })
+        listener.onState("falando")
+        t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sol")
+    }
+
+    fun stopSpeaking() {
+        player?.let { runCatching { it.stop() }; it.release() }; player = null
+        tts?.stop()
+    }
+
+    /** Tira a frase de chamada do começo ("Ei, Sol, ..."). */
+    private fun stripWake(text: String): String {
+        val norm = { s: String -> s.lowercase(Locale("pt", "BR")).replace(Regex("[^\\p{L}\\p{N} ]"), "").trim() }
+        val phrase = norm(Prefs.wakePhrase(ctx))
+        val words = text.trim().split(Regex("\\s+"))
+        val n = phrase.split(" ").filter { it.isNotBlank() }.size
+        return if (phrase.isNotBlank() && norm(text).startsWith(phrase))
+            words.drop(n).joinToString(" ").trimStart(',', '.', '!', ' ') else text
+    }
+
+    fun release() {
+        recognizer?.destroy(); recognizer = null
+        stopSpeaking()
+        tts?.shutdown(); tts = null
+    }
+}

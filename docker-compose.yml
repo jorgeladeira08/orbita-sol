@@ -1,0 +1,29 @@
+# Sobe o servidor da Sol + HTTPS automático (Caddy).
+# Uso: docker compose up -d --build
+services:
+  sol:
+    build: ./servidor
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - DATA_DIR=/dados
+    volumes:
+      - ./dados:/dados
+    shm_size: "1gb"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMINIO=${DOMINIO}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_dados:/data
+    depends_on:
+      - sol
+
+volumes:
+  caddy_dados:

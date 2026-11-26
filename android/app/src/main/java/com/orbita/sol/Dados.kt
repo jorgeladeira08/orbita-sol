@@ -1,0 +1,106 @@
+package com.orbita.sol
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** Configurações guardadas no celular. */
+object Prefs {
+    private fun sp(c: Context) = c.getSharedPreferences("sol", Context.MODE_PRIVATE)
+    fun server(c: Context) = sp(c).getString("server", "")!!.trim().trimEnd('/')
+    fun token(c: Context) = sp(c).getString("token", "")!!.trim()
+    fun wakePhrase(c: Context) = sp(c).getString("frase", "Ei, Sol")!!
+    fun wakeOn(c: Context) = sp(c).getBoolean("wakeOn", true)
+    fun lastAviso(c: Context) = sp(c).getLong("ultimoAviso", -1L)
+    fun save(c: Context, server: String, token: String) =
+        sp(c).edit().putString("server", server.trim().trimEnd('/')).putString("token", token.trim()).putLong("ultimoAviso", -1L).apply()
+    fun setPhrase(c: Context, frase: String) = sp(c).edit().putString("frase", frase.trim().ifBlank { "Ei, Sol" }).apply()
+    fun setWakeOn(c: Context, on: Boolean) = sp(c).edit().putBoolean("wakeOn", on).apply()
+    fun setLastAviso(c: Context, id: Long) = sp(c).edit().putLong("ultimoAviso", id).apply()
+    fun configured(c: Context) = server(c).startsWith("http") && token(c).isNotEmpty()
+}
+
+/** Conversa com o servidor da Sol. */
+class Api(private val ctx: Context) {
+    companion object {
+        private val http = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build()
+        private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
+
+    private fun call(path: String, body: JSONObject?): String {
+        if (!Prefs.configured(ctx)) throw IOException("Configure o servidor e o token em Ajustes")
+        val b = Request.Builder()
+            .url(Prefs.server(ctx) + path)
+            .header("Authorization", "Bearer " + Prefs.token(ctx))
+        if (body != null) b.post(body.toString().toRequestBody(JSON_TYPE))
+        http.newCall(b.build()).execute().use { r ->
+            val text = r.body?.string() ?: ""
+            if (!r.isSuccessful) {
+                val msg = runCatching { JSONObject(text).optString("erro") }.getOrNull()
+                throw IOException(if (msg.isNullOrBlank()) "Erro ${r.code} no servidor" else msg)
+            }
+            return text
+        }
+    }
+
+    suspend fun get(path: String): String = withContext(Dispatchers.IO) { call(path, null) }
+    suspend fun post(path: String, body: JSONObject = JSONObject()): String = withContext(Dispatchers.IO) { call(path, body) }
+
+    suspend fun hoje(): Hoje = Hoje.parse(JSONObject(get("/api/app/hoje")))
+    suspend fun conversa(): List<Msg> {
+        val a = JSONArray(get("/api/app/conversa"))
+        return (0 until a.length()).map { val o = a.getJSONObject(it); Msg(o.optString("quem"), o.optString("texto"), o.optString("hora")) }
+    }
+    suspend fun acao(id: Long, acao: String, para: String? = null) =
+        post("/api/app/tarefas/$id/acao", JSONObject().put("acao", acao).apply { if (para != null) put("para", para) })
+    suspend fun gestao(ativa: Boolean) = post("/api/app/gestao", JSONObject().put("ativa", ativa))
+    suspend fun temaParaTarefa(id: Long) = post("/api/app/temas/$id/tarefa")
+}
+
+data class Msg(val quem: String, val texto: String, val hora: String)
+data class Evento(val inicio: String, val titulo: String, val tipo: String, val detalhe: String, val ms: Long)
+data class Tarefa(val id: Long, val titulo: String, val origem: String, val de: String, val prazo: String, val prazoMs: Long,
+                  val importancia: String, val motivo: String, val feita: Boolean, val adiada: Boolean)
+data class Tema(val id: Long, val tema: String, val fontes: String, val status: String, val podeCriar: Boolean)
+data class Aviso(val titulo: String, val origem: String, val de: String, val importancia: String, val motivo: String)
+
+data class Hoje(
+    val periodo: String, val titulo: String, val texto: String,
+    val ativa: Boolean, val proximaLeitura: Long,
+    val contagem: Map<String, Int>, val agenda: List<Evento>, val tarefas: List<Tarefa>,
+    val temas: List<Tema>, val avisos: List<Aviso>,
+) {
+    companion object {
+        private fun <T> arr(o: JSONObject, k: String, f: (JSONObject) -> T): List<T> {
+            val a = o.optJSONArray(k) ?: return emptyList()
+            return (0 until a.length()).map { f(a.getJSONObject(it)) }
+        }
+        fun parse(o: JSONObject): Hoje {
+            val s = o.getJSONObject("saudacao"); val g = o.getJSONObject("gestao")
+            val c = o.optJSONObject("contagem") ?: JSONObject()
+            return Hoje(
+                periodo = o.optString("periodo", "manha"), titulo = s.optString("titulo"), texto = s.optString("texto"),
+                ativa = g.optBoolean("ativa", true), proximaLeitura = g.optLong("proximaLeitura", 0),
+                contagem = c.keys().asSequence().associateWith { c.optInt(it) },
+                agenda = arr(o, "agenda") { Evento(it.optString("inicio"), it.optString("titulo"), it.optString("tipo"), it.optString("detalhe"), it.optLong("inicioMs")) },
+                tarefas = arr(o, "tarefas") {
+                    Tarefa(it.optLong("id"), it.optString("titulo"), it.optString("origem"), it.optString("de"), it.optString("prazo"),
+                        it.optLong("prazoMs"), it.optString("importancia"), it.optString("motivo"), it.optBoolean("feita"), it.optBoolean("adiada"))
+                },
+                temas = arr(o, "temas") { Tema(it.optLong("id"), it.optString("tema"), it.optString("fontes"), it.optString("status"), it.optBoolean("podeCriar")) },
+                avisos = arr(o, "avisos") { Aviso(it.optString("titulo"), it.optString("origem"), it.optString("de"), it.optString("importancia"), it.optString("motivo")) },
+            )
+        }
+    }
+}

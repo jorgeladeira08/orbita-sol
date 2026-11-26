@@ -1,0 +1,15 @@
+{
+  "name": "orbita-sol-servidor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Servidor da Sol: lê Outlook, Teams e WhatsApp a cada 10 minutos, organiza tarefas e conversa por voz.",
+  "main": "src/index.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": { "start": "node --no-warnings=ExperimentalWarning src/index.js" },
+  "dependencies": {
+    "@azure/msal-node": "^2.16.2",
+    "qrcode": "^1.5.4",
+    "whatsapp-web.js": "^1.26.0"
+  }
+}

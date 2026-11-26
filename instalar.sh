@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Instala a Sol num servidor Ubuntu/Debian com um único comando:
+#   curl -fsSL https://raw.githubusercontent.com/__REPO__/main/instalar.sh | sudo bash
+set -euo pipefail
+REPO="${REPO:-__REPO__}"
+DIR=/opt/orbita-sol
+
+[ "$(id -u)" = 0 ] || { echo "Rode com sudo: curl -fsSL ... | sudo bash"; exit 1; }
+echo
+echo "=============================================="
+echo "   Instalando a Sol (Órbita) no seu servidor"
+echo "=============================================="
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "> Instalando o Docker…"
+  curl -fsSL https://get.docker.com | sh
+fi
+command -v git >/dev/null 2>&1 || { apt-get update -y && apt-get install -y git; }
+
+if [ -d "$DIR/.git" ]; then git -C "$DIR" pull --ff-only; else git clone "https://github.com/$REPO.git" "$DIR"; fi
+cd "$DIR"
+chmod +x instalar.sh atualizar.sh 2>/dev/null || true
+
+ask()  { local v; read -r -p "$1" v </dev/tty; printf '%s' "$v"; }
+asks() { local v; read -r -s -p "$1" v </dev/tty; echo >&2; printf '%s' "$v"; }
+set_env() { K="$1" V="$2" awk 'BEGIN{k=ENVIRON["K"];v=ENVIRON["V"]} index($0,k"=")==1{$0=k"="v} {print}' .env > .env.tmp && mv .env.tmp .env; }
+
+if [ ! -f .env ]; then
+  IP=$(curl -fsS https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
+  DOM_PADRAO="${IP//./-}.sslip.io"
+  echo
+  echo "Responda as perguntas (Enter aceita o valor entre colchetes)."
+  NOME=$(ask "Seu nome: ")
+  DOM=$(ask "Endereço do servidor [$DOM_PADRAO]: "); DOM=${DOM:-$DOM_PADRAO}
+  while :; do SENHA=$(asks "Crie a senha do painel (mín. 8 caracteres): "); [ ${#SENHA} -ge 8 ] && break; echo "Senha curta demais."; done
+  CLAUDE=$(asks "Cole a chave do Claude (sk-ant-…): ")
+  MSID=$(ask "ID do app Microsoft [Enter = informar depois no painel]: ")
+  AZK=$(asks "Chave do Azure Speech [Enter = usar a voz do Android]: ")
+  AZR=""; [ -n "$AZK" ] && AZR=$(ask "Região do Azure Speech [eastus]: ")
+  WA=$(ask "Ligar o WhatsApp? Ponte não oficial, risco de bloqueio do número [s/N]: ")
+  cp .env.exemplo .env
+  set_env SEU_NOME "$NOME"; set_env DOMINIO "$DOM"; set_env REPO "$REPO"
+  set_env PAINEL_SENHA "$SENHA"; set_env ANTHROPIC_API_KEY "$CLAUDE"
+  set_env MS_CLIENT_ID "$MSID"; set_env AZURE_SPEECH_KEY "$AZK"; set_env AZURE_SPEECH_REGIAO "${AZR:-eastus}"
+  case "$WA" in s|S|sim|SIM) set_env WHATSAPP_ATIVO sim;; *) set_env WHATSAPP_ATIVO nao;; esac
+  chmod 600 .env
+fi
+
+# Firewall local (se existir): libera HTTP/HTTPS para o certificado e o painel
+if command -v ufw >/dev/null 2>&1 && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
+
+mkdir -p dados
+echo "> Subindo a Sol (a primeira vez leva alguns minutos)…"
+docker compose up -d --build
+
+DOM=$(grep '^DOMINIO=' .env | cut -d= -f2)
+for i in $(seq 1 30); do curl -fsS "http://localhost/saude" -H "Host: $DOM" >/dev/null 2>&1 && break; sleep 4; done
+echo
+echo "=============================================="
+echo " Pronto! A Sol está no ar."
+echo " Painel (no computador): https://$DOM"
+echo " Usuário: admin   Senha: a que você criou"
+echo " Próximo passo: entre no painel › Conexões."
+echo "=============================================="

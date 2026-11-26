@@ -1,0 +1,265 @@
+package com.orbita.sol
+
+import android.Manifest
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import org.vosk.android.RecognitionListener
+import org.vosk.android.SpeechService
+import java.io.File
+import java.text.Normalizer
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+
+/** Modelo de voz em português (Vosk), baixado uma única vez para reconhecer a frase de chamada no celular. */
+object VoskModel {
+    private const val URL = "https://alphacephei.com/vosk/models/vosk-model-small-pt-0.3.zip"
+    @Volatile private var model: Model? = null
+
+    private fun root(c: Context) = File(c.filesDir, "vosk-pt")
+    private fun modelDir(c: Context): File? =
+        root(c).listFiles()?.firstOrNull { File(it, "conf").exists() } ?: root(c).takeIf { File(it, "conf").exists() }
+
+    fun ready(c: Context) = modelDir(c) != null
+
+    suspend fun load(c: Context, onStatus: (String) -> Unit): Model? = withContext(Dispatchers.IO) {
+        model?.let { return@withContext it }
+        if (modelDir(c) == null) {
+            onStatus("Baixando a voz de chamada (uns 30 MB, só desta vez)…")
+            val tmp = File(c.cacheDir, "vosk.zip")
+            val http = OkHttpClient.Builder().readTimeout(120, TimeUnit.SECONDS).build()
+            http.newCall(Request.Builder().url(URL).build()).execute().use { r ->
+                if (!r.isSuccessful) throw IllegalStateException("download falhou (${r.code})")
+                tmp.outputStream().use { o -> r.body!!.byteStream().copyTo(o) }
+            }
+            val dest = root(c).apply { deleteRecursively(); mkdirs() }
+            ZipInputStream(tmp.inputStream()).use { zip ->
+                var e = zip.nextEntry
+                while (e != null) {
+                    val f = File(dest, e.name)
+                    if (!f.canonicalPath.startsWith(dest.canonicalPath)) throw SecurityException("zip inválido")
+                    if (e.isDirectory) f.mkdirs() else { f.parentFile?.mkdirs(); f.outputStream().use { zip.copyTo(it) } }
+                    e = zip.nextEntry
+                }
+            }
+            tmp.delete()
+        }
+        val dir = modelDir(c) ?: throw IllegalStateException("modelo incompleto")
+        Model(dir.absolutePath).also { model = it }
+    }
+}
+
+/**
+ * Serviço que mantém a Sol por perto enquanto a gestão está ativa:
+ * 1) fica conectado ao seu servidor e mostra os avisos na hora (alta = tela cheia com som);
+ * 2) escuta a frase de chamada (ex.: "Ei, Sol") no próprio celular e abre a conversa por voz.
+ */
+class SolService : Service(), SolVoice.Listener {
+
+    companion object {
+        @Volatile var running = false
+        const val PAUSAR = "pausar"
+        const val RETOMAR = "retomar"
+        const val RECARREGAR = "recarregar"
+        fun start(c: Context) { runCatching { ContextCompat.startForegroundService(c, Intent(c, SolService::class.java)) } }
+        fun stop(c: Context) { c.stopService(Intent(c, SolService::class.java)) }
+        fun send(c: Context, action: String) { if (running) runCatching { c.startService(Intent(c, SolService::class.java).setAction(action)) } }
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private lateinit var voice: SolVoice
+    private var poll: Job? = null
+    private var speech: SpeechService? = null
+    private var recognizer: Recognizer? = null
+    private var micAllowed = false
+    private var busy = false
+    private var paused = false
+    private var status = "Conectada ao seu servidor"
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        voice = SolVoice(this, scope, this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            PAUSAR -> { paused = true; stopWake(); return START_STICKY }
+            RETOMAR -> { paused = false; startWake(); return START_STICKY }
+            RECARREGAR -> { stopWake(); if (!micAllowed) goForeground(); startWake(); return START_STICKY }
+        }
+        if (!goForeground()) { stopSelf(); return START_NOT_STICKY }
+        running = true
+        if (poll?.isActive != true) poll = scope.launch { pollNotices() }
+        startWake()
+        return START_STICKY
+    }
+
+    /* ---------- notificação fixa ---------- */
+    private fun notification() = NotificationCompat.Builder(this, SolApp.CH_ESCUTA)
+        .setSmallIcon(R.drawable.ic_sol)
+        .setContentTitle("Sol está por perto")
+        .setContentText(status)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(status))
+        .setOngoing(true)
+        .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+        .build()
+
+    private fun update(text: String) {
+        status = text
+        runCatching { getSystemService(NotificationManager::class.java).notify(1, notification()) }
+    }
+
+    /** Liga o serviço em primeiro plano; com o microfone se permitido (o Android só deixa com o app aberto). */
+    private fun goForeground(): Boolean {
+        val wantMic = Prefs.wakeOn(this) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        status = if (wantMic) "Diga \"${Prefs.wakePhrase(this)}\" para me chamar" else "Conectada ao seu servidor"
+        val n = notification()
+        if (Build.VERSION.SDK_INT >= 34) {
+            if (wantMic && runCatching {
+                    startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                }.isSuccess) { micAllowed = true; return true }
+            micAllowed = false
+            if (wantMic) status = "Abra o app uma vez para eu voltar a ouvir a frase de chamada"
+            return runCatching { startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }.isSuccess
+        }
+        if (Build.VERSION.SDK_INT >= 29 && wantMic && runCatching {
+                startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            }.isSuccess) { micAllowed = true; return true }
+        micAllowed = Build.VERSION.SDK_INT < 29 && wantMic
+        return runCatching { startForeground(1, n) }.isSuccess
+    }
+
+    /* ---------- avisos do servidor (conexão longa, sem Firebase) ---------- */
+    private suspend fun pollNotices() {
+        var falhas = 0
+        while (scope.isActive) {
+            if (!Prefs.configured(this)) { delay(30_000); continue }
+            try {
+                val last = Prefs.lastAviso(this)
+                val r = JSONObject(Api(this).get("/api/app/avisos?desde=$last&esperar=50"))
+                val avisos = r.optJSONArray("avisos")
+                if (avisos != null) for (i in 0 until avisos.length()) {
+                    val a = avisos.getJSONObject(i)
+                    Notifier.show(this, mapOf(
+                        "notif" to (1000 + a.optLong("id") % 100000).toString(),
+                        "id" to a.optLong("tarefa").toString(),
+                        "nivel" to a.optString("nivel"), "titulo" to a.optString("titulo"), "texto" to a.optString("texto"),
+                    ))
+                }
+                Prefs.setLastAviso(this, r.optLong("ultimo", last))
+                if (falhas > 0 && !busy) update(if (micAllowed && Prefs.wakeOn(this)) "Diga \"${Prefs.wakePhrase(this)}\" para me chamar" else "Conectada ao seu servidor")
+                falhas = 0
+            } catch (e: Exception) {
+                falhas++
+                if (falhas == 3) update("Sem conexão com o servidor. Tentando de novo…")
+                delay(minOf(60_000L, 5_000L * falhas))
+            }
+        }
+    }
+
+    /* ---------- frase de chamada ---------- */
+    private fun norm(s: String) = Normalizer.normalize(s.lowercase(Locale("pt", "BR")), Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}"), "").replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+
+    private fun startWake() {
+        if (!micAllowed || !Prefs.wakeOn(this) || paused || busy || speech != null) return
+        val phrase = Prefs.wakePhrase(this)
+        val words = norm(phrase)
+        scope.launch {
+            try {
+                val model = VoskModel.load(this@SolService) { update(it) } ?: return@launch
+                if (paused || busy || speech != null) return@launch
+                val grammar = "[\"$words\", \"[unk]\"]"
+                val rec = Recognizer(model, 16000.0f, grammar)
+                val svc = SpeechService(rec, 16000.0f)
+                recognizer = rec; speech = svc
+                svc.startListening(object : RecognitionListener {
+                    override fun onPartialResult(hypothesis: String?) { check(hypothesis, "partial") }
+                    override fun onResult(hypothesis: String?) { check(hypothesis, "text") }
+                    override fun onFinalResult(hypothesis: String?) {}
+                    override fun onError(exception: Exception?) { update("Erro no microfone: ${exception?.message}") }
+                    override fun onTimeout() {}
+                    private fun check(h: String?, key: String) {
+                        val heard = runCatching { JSONObject(h ?: "{}").optString(key) }.getOrDefault("")
+                        if (heard.isNotBlank() && norm(heard).contains(words)) main.post { onWake() }
+                    }
+                })
+                update("Diga \"$phrase\" para me chamar")
+            } catch (e: Exception) {
+                update("Frase de chamada indisponível agora (${e.message}). Use o microfone do app.")
+            }
+        }
+    }
+
+    private fun stopWake() {
+        runCatching { speech?.stop(); speech?.shutdown() }
+        speech = null
+        runCatching { recognizer?.close() }
+        recognizer = null
+    }
+
+    private fun onWake() {
+        if (busy) return
+        busy = true
+        stopWake()
+        runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70).startTone(ToneGenerator.TONE_PROP_ACK, 150) }
+        update("Tô ouvindo…")
+        main.postDelayed({ voice.listen() }, 350)
+    }
+
+    override fun onHeard(text: String) = update("Você: $text")
+    override fun onReply(text: String, fontes: List<String>) = update("Sol: $text")
+    override fun onError(msg: String) = update(msg)
+    override fun onDone() {
+        busy = false
+        main.postDelayed({ startWake() }, 500)
+    }
+
+    override fun onDestroy() {
+        running = false
+        poll?.cancel()
+        stopWake()
+        voice.release()
+        scope.cancel()
+        super.onDestroy()
+    }
+}
+
+/** Liga a Sol de novo depois que o celular reinicia ou o app é atualizado. */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (Prefs.configured(context)) SolService.start(context)
+    }
+}

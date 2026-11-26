@@ -1,0 +1,8 @@
+.env
+dados/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+servidor/node_modules/
+android/assinatura/
