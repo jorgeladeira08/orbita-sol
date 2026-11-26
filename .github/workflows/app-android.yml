@@ -1,3 +1,4 @@
+# Compila o app Android e publica o Sol.apk em Releases
 name: App Android
 
 on:
