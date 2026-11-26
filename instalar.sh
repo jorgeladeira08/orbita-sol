@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Instala a Sol num servidor Ubuntu/Debian com um único comando:
-#   curl -fsSL https://raw.githubusercontent.com/__REPO__/main/instalar.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/jorgeladeira08/orbita-sol/main/instalar.sh | sudo bash
 set -euo pipefail
-REPO="${REPO:-__REPO__}"
+REPO="${REPO:-jorgeladeira08/orbita-sol}"
 DIR=/opt/orbita-sol
 
 [ "$(id -u)" = 0 ] || { echo "Rode com sudo: curl -fsSL ... | sudo bash"; exit 1; }

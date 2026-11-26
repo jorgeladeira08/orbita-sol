@@ -19,7 +19,7 @@ Em **console.anthropic.com**, crie a chave em *API Keys* e adicione créditos em
 Entre no servidor pelo terminal (SSH) e cole o comando abaixo:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/__REPO__/main/instalar.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/jorgeladeira08/orbita-sol/main/instalar.sh | sudo bash
 ```
 
 O instalador pergunta seu nome, a senha do painel e a chave do Claude, e resolve o resto: endereço com HTTPS, Docker e configuração. No fim, ele mostra o endereço do painel.
@@ -31,7 +31,7 @@ O instalador pergunta seu nome, a senha do painel e a chave do Claude, e resolve
 3. Cole o comando:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/__REPO__/main/microsoft-app.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/jorgeladeira08/orbita-sol/main/microsoft-app.sh | bash
    ```
 
 4. Copie o **ID** que aparecer no final.
@@ -53,7 +53,7 @@ Abra o endereço do painel no computador, entre com a senha e vá em **Conexões
 
 ### 6. Instale o app no celular (≈ 3 min)
 
-1. No celular, abra **https://github.com/__REPO__/releases/latest/download/Sol.apk**. O link também está no painel › Conexões.
+1. No celular, abra **https://github.com/jorgeladeira08/orbita-sol/releases/latest/download/Sol.apk**. O link também está no painel › Conexões.
 2. Instale o arquivo. Se o Android perguntar, permita instalar apps desta fonte.
 3. Abra o app e aceite **microfone** e **notificações**.
 4. Em **Ajustes › Escanear QR do painel**, aponte para o QR Code que aparece no painel › Conexões. Pronto, o app conectou.

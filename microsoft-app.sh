@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cria o app "Sol" na Microsoft (Outlook + Teams, só leitura, com o seu login).
 # Rode no Azure Cloud Shell (portal.azure.com › ícone >_ › Bash):
-#   curl -fsSL https://raw.githubusercontent.com/__REPO__/main/microsoft-app.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/jorgeladeira08/orbita-sol/main/microsoft-app.sh | bash
 set -e
 GRAPH=00000003-0000-0000-c000-000000000000
 APP=$(az ad app create --display-name "Sol (Orbita)" --sign-in-audience AzureADMultipleOrgs \
