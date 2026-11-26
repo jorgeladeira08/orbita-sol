@@ -48,6 +48,19 @@ fi
 
 # Firewall local (se existir): libera HTTP/HTTPS para o certificado e o painel
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
+# Oracle Cloud: as imagens Ubuntu vêm com regras de iptables que bloqueiam 80/443
+if [ -f /etc/iptables/rules.v4 ] && command -v iptables >/dev/null 2>&1; then
+  for P in 80 443; do iptables -C INPUT -p tcp --dport $P -j ACCEPT 2>/dev/null || iptables -I INPUT 5 -p tcp --dport $P -j ACCEPT; done
+  command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || iptables-save > /etc/iptables/rules.v4
+fi
+
+# Servidores pequenos (1 GB de RAM): cria 2 GB de memória extra em disco (swap)
+MEM_MB=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+if [ "$MEM_MB" -lt 1800 ] && ! swapon --show | grep -q .; then
+  echo "> Pouca memória (${MEM_MB} MB): criando 2 GB de swap…"
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
+  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
 
 mkdir -p dados
 echo "> Subindo a Sol (a primeira vez leva alguns minutos)…"
