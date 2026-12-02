@@ -84,6 +84,21 @@ td.n{white-space:nowrap;font-variant-numeric:tabular-nums}
   </form>
 </section>
 
+<section class="login hide" id="vSetup">
+  <form class="lcard" id="sform" style="max-width:440px">
+    <h1 style="font-size:30px">Boas-vindas à Sol</h1>
+    <p class="small mut" style="margin:6px 0 0">Primeiro acesso: crie a senha do painel e informe a chave do Claude. Leva 1 minuto.</p>
+    <label for="sn">Seu nome</label><input id="sn" autocomplete="name">
+    <label for="sp">Crie uma senha para o painel</label><input id="sp" type="password" autocomplete="new-password" minlength="8" required>
+    <label for="sp2">Repita a senha</label><input id="sp2" type="password" autocomplete="new-password" minlength="8" required>
+    <label for="sk">Chave do Claude (console.anthropic.com › API Keys)</label><input id="sk" type="password" placeholder="sk-ant-…" autocomplete="off" required>
+    <label style="display:flex;gap:10px;align-items:flex-start;font-weight:600"><input id="sw" type="checkbox" style="width:22px;min-height:22px;margin-top:2px"> Ler também o WhatsApp (ponte não oficial: viola os termos do WhatsApp e pode bloquear o número)</label>
+    <p class="small mut">Usuário para entrar depois: <b>admin</b>.</p>
+    <div class="err" id="serr" role="alert"></div>
+    <button class="btn p" style="width:100%;justify-content:center">Salvar e entrar</button>
+  </form>
+</section>
+
 <section class="band hide" id="vRes"><div class="wrap" id="res"></div></section>
 <section class="band hide" id="vCon"><div class="wrap" id="con"></div></section>
 
@@ -95,10 +110,13 @@ const br=v=>String(v).replace('.',',');
 const api=async(u,o={})=>{const r=await fetch(u,{credentials:'same-origin',headers:{'Content-Type':'application/json'},...o});const j=await r.json().catch(()=>({}));if(r.status===401&&!u.startsWith('/auth')){show('login');throw new Error('login')}if(!r.ok)throw new Error(j.erro||'Erro');return j};
 let weeks=[],cur=null,q='',all=false,roD,roT;
 
-function show(v){$('#vLogin').classList.toggle('hide',v!=='login');$('#vRes').classList.toggle('hide',v!=='res');$('#vCon').classList.toggle('hide',v!=='con');$('#nav').classList.toggle('hide',v==='login');
+function show(v){$('#vSetup').classList.toggle('hide',v!=='setup');$('#vLogin').classList.toggle('hide',v!=='login');$('#vRes').classList.toggle('hide',v!=='res');$('#vCon').classList.toggle('hide',v!=='con');$('#nav').classList.toggle('hide',v==='login'||v==='setup');
  document.querySelectorAll('[data-v]').forEach(b=>b.setAttribute('aria-current',b.dataset.v===v?'page':'false'));if(v==='res')loadRes();if(v==='con')loadCon()}
 
 $('#lform').addEventListener('submit',async e=>{e.preventDefault();$('#lerr').textContent='';try{await api('/auth/entrar',{method:'POST',body:JSON.stringify({usuario:$('#lu').value,senha:$('#lp').value})});show('res')}catch(x){$('#lerr').textContent=x.message}});
+$('#sform').addEventListener('submit',async e=>{e.preventDefault();$('#serr').textContent='';
+ if($('#sp').value!==$('#sp2').value){$('#serr').textContent='As senhas não são iguais.';return}
+ try{await api('/auth/configurar',{method:'POST',body:JSON.stringify({nome:$('#sn').value,senha:$('#sp').value,claude:$('#sk').value,whatsapp:$('#sw').checked})});show('con')}catch(x){$('#serr').textContent=x.message}});
 $('#sair').addEventListener('click',async()=>{await api('/auth/sair',{method:'POST'});show('login')});
 document.querySelectorAll('[data-v]').forEach(b=>b.addEventListener('click',()=>show(b.dataset.v)));
 
@@ -160,25 +178,27 @@ async function loadCon(){
  $('#con').innerHTML=`<h1>Conexões</h1><p class="mut" style="margin:8px 0 20px">Última leitura: ${c.ultimaLeitura?new Date(c.ultimaLeitura).toLocaleString('pt-BR'):'ainda não'} · Gestão ${c.gestao?'ativa':'em modo folga'}</p>
  <div class="cards">
   <div class="card"><h3>Outlook e Teams</h3>${!c.msClientId?st(0,'Falta o ID do app','wait')+`<p class="small">Cole o ID do app Microsoft (passo 3 do guia):</p><div class="tools"><input id="msId" placeholder="00000000-0000-0000-0000-000000000000" aria-label="ID do app Microsoft"><button class="btn p" id="msSave">Salvar</button></div>`:ms.status==='conectado'?st(1,'Conectado')+`<p class="small">${esc(ms.conta)}</p>`:ms.status==='aguardando'?st(0,'Aguardando você','wait')+`<p class="small">Abra <a href="${esc(ms.link)}" target="_blank" rel="noopener">${esc(ms.link)}</a>, digite o código e entre com sua conta da empresa:</p><p class="code">${esc(ms.codigo)}</p><button class="btn" id="msRef">Já entrei, atualizar</button>`:st(0,ms.status==='erro'?'Erro':'Desconectado')+(ms.erro?`<p class="small">${esc(ms.erro)}</p>`:'')+`<p><button class="btn p" id="msGo">Conectar com minha conta</button></p>`}</div>
-  <div class="card"><h3>WhatsApp</h3>${wa.status==='conectado'?st(1,'Conectado')+`<p class="small">Número ${esc(wa.numero)}</p>`:wa.status==='ler_qr'?st(0,'Leia o QR Code','wait')+`<p class="small">No celular: WhatsApp › Aparelhos conectados › Conectar aparelho.</p><img src="${esc(wa.qr)}" alt="QR Code do WhatsApp" width="240" height="240"><p><button class="btn" id="waRef">Atualizar</button></p>`:st(0,wa.status==='desligado'?'Desligado':wa.status==='iniciando'?'Iniciando…':'Erro',wa.status==='iniciando'?'wait':'no')+(wa.erro?`<p class="small">${esc(wa.erro)}</p>`:'')+(wa.status==='iniciando'?'<p><button class="btn" id="waRef">Atualizar</button></p>':'')}
+  <div class="card"><h3>WhatsApp</h3>${wa.status==='conectado'?st(1,'Conectado')+`<p class="small">Número ${esc(wa.numero)}</p>`:wa.status==='ler_qr'?st(0,'Leia o QR Code','wait')+`<p class="small">No celular: WhatsApp › Aparelhos conectados › Conectar aparelho.</p><img src="${esc(wa.qr)}" alt="QR Code do WhatsApp" width="240" height="240"><p><button class="btn" id="waRef">Atualizar</button></p>`:st(0,wa.status==='desligado'?'Desligado':wa.status==='iniciando'?'Iniciando…':'Erro',wa.status==='iniciando'?'wait':'no')+(wa.erro?`<p class="small">${esc(wa.erro)}</p>`:'')+(wa.status==='iniciando'?'<p><button class="btn" id="waRef">Atualizar</button></p>':'')+(wa.status==='desligado'?'<p><button class="btn p" id="waOn">Ligar WhatsApp</button></p>':'')}
    <p class="small mut">Ponte não oficial: viola os termos do WhatsApp e pode levar ao bloqueio do número.</p></div>
   <div class="card"><h3>Celular</h3>${st(c.celular.celular,c.celular.celular?'App conectado':'App ainda não conectado',c.celular.celular?'ok':'wait')}
    ${c.apk?`<p class="small">1. Instale o app: <a href="${esc(c.apk)}">baixar Sol.apk</a></p>`:''}
    <p class="small">${c.apk?'2. ':''}No app, toque em <b>Escanear QR do painel</b> e aponte para este código:</p>
    ${c.pareamento.qr?`<img src="${esc(c.pareamento.qr)}" alt="QR Code de pareamento do celular" width="220" height="220">`:''}
    <details><summary class="small">Configurar sem QR Code</summary><p class="small">Endereço: <span class="tok">${esc(c.pareamento.servidor)}</span></p><p class="small">Token: <span class="tok">${esc(c.pareamento.token)}</span></p></details></div>
-  <div class="card"><h3>Inteligência e voz</h3>${st(c.ia,c.ia?'Claude ativo':'Sem chave do Claude')} ${st(c.voz,c.voz?'Voz neural ativa':'Voz do Android','wait')}
+  <div class="card"><h3>Inteligência e voz</h3>${st(c.ia,c.ia?'Claude ativo':'Sem chave do Claude')}${c.ia?'':'<div class="tools"><input id="ck" type="password" placeholder="sk-ant-…" aria-label="Chave do Claude"><button class="btn p" id="ckSave">Salvar</button></div>'} ${st(c.voz,c.voz?'Voz neural ativa':'Voz do Android','wait')}
    <p><button class="btn p" id="lerAgora">Ler tudo agora</button></p><p class="small mut" id="logTxt">${c.log?esc(`Última: ${c.log.novas??0} ${c.log.novas===1?'tarefa nova':'tarefas novas'}${c.log.microsoft?`, ${c.log.microsoft.emails} emails, ${c.log.microsoft.chats} chats`:''}${c.log.microsoftErro?` · erro Microsoft: ${c.log.microsoftErro}`:''}${c.log.triagemErro?` · erro IA: ${c.log.triagemErro}`:''}`):''}</p></div>
  </div>`;
  const b=(id,f)=>{const n=$('#'+id);if(n)n.addEventListener('click',f)};
  b('msGo',async()=>{$('#msGo').textContent='Gerando código…';try{await api('/api/painel/microsoft/conectar',{method:'POST'})}catch(e){alert(e.message)}loadCon()});
- b('msRef',loadCon);b('waRef',loadCon);
+ b('msRef',loadCon);
+ b('waOn',async()=>{await api('/api/painel/whatsapp',{method:'POST',body:JSON.stringify({ativo:true})});setTimeout(loadCon,4000)});
+ b('ckSave',async()=>{try{await api('/api/painel/claude',{method:'POST',body:JSON.stringify({chave:$('#ck').value})});loadCon()}catch(e){alert(e.message)}});b('waRef',loadCon);
 
  b('msSave',async()=>{try{await api('/api/painel/microsoft/id',{method:'POST',body:JSON.stringify({id:$('#msId').value})});loadCon()}catch(e){alert(e.message)}});
  b('lerAgora',async()=>{$('#lerAgora').textContent='Lendo…';try{await api('/api/painel/ler-agora',{method:'POST'})}catch(e){}loadCon()});
 }
 
-api('/api/painel/sessao').then(s=>show(s.logado?'res':'login')).catch(()=>show('login'));
+api('/api/painel/sessao').then(s=>show(s.configurar?'setup':s.logado?'res':'login')).catch(()=>show('login'));
 }
 </script>
 </body>

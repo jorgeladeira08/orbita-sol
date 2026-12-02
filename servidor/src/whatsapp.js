@@ -11,7 +11,9 @@ let client = null;
 export const waStatus = () => state;
 
 export async function startWhatsApp() {
-  if (!cfg.whatsapp) return;
+  if (!cfg.whatsapp) { state = { status: 'desligado', qr: null }; return; }
+  if (client) return;
+  state = { status: 'iniciando', qr: null };
   let pkg, QRCode;
   try {
     pkg = (await import('whatsapp-web.js')).default;

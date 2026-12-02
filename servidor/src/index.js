@@ -20,7 +20,18 @@ const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'pu
 // Segredos gerados na primeira execução, se não vierem do .env
 const APP_TOKEN = cfg.appToken || getS('app_token') || (() => { const t = crypto.randomBytes(24).toString('base64url'); setS('app_token', t); return t; })();
 const SECRET = getS('session_secret') || (() => { const t = crypto.randomBytes(32).toString('hex'); setS('session_secret', t); return t; })();
-if (!cfg.dashPass) console.warn('ATENÇÃO: defina PAINEL_SENHA no .env para entrar no painel.');
+// Configurações feitas pela tela de boas-vindas do painel (sem precisar de terminal)
+if (!cfg.anthropicKey && getS('cfg_claude')) cfg.anthropicKey = getS('cfg_claude');
+if (!cfg.userName && getS('cfg_nome')) cfg.userName = getS('cfg_nome');
+if (getS('cfg_whatsapp') !== null) cfg.whatsapp = !!getS('cfg_whatsapp');
+
+const hashPass = (p, salt = crypto.randomBytes(16).toString('hex')) => `${salt}:${crypto.scryptSync(String(p), salt, 32).toString('hex')}`;
+const needsSetup = () => !cfg.dashPass && !getS('painel_hash');
+function checkPass(p) {
+  if (cfg.dashPass) return same(p, cfg.dashPass);
+  const h = getS('painel_hash');
+  return !!h && same(hashPass(p, h.split(':')[0]), h);
+}
 
 const sha = s => crypto.createHash('sha256').update(String(s)).digest();
 const same = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
@@ -73,18 +84,37 @@ on('POST', '/auth/entrar', null, ({ body, req, res }) => {
   const ip = req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress;
   const t = tries.get(ip) || { n: 0, ate: 0 };
   if (t.ate > Date.now()) throw Object.assign(new Error('Muitas tentativas. Espere alguns minutos.'), { status: 429 });
-  if (!cfg.dashPass || !same(body.usuario || '', cfg.dashUser) || !same(body.senha || '', cfg.dashPass)) {
+  if (needsSetup() || !same(body.usuario || '', cfg.dashUser) || !checkPass(body.senha || '')) {
     t.n++; if (t.n >= 5) { t.ate = Date.now() + 10 * 60 * 1000; t.n = 0; } tries.set(ip, t);
     throw Object.assign(new Error('Usuário ou senha incorretos.'), { status: 401 });
   }
   tries.delete(ip);
+  openSession(req, res);
+  return { ok: true };
+});
+function openSession(req, res) {
   const exp = String(Date.now() + 12 * 3600 * 1000);
   const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
   res.setHeader('Set-Cookie', `orbita=${exp}.${sign(exp)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${secure}`);
+}
+// Primeiro acesso: cria a senha do painel e guarda a chave do Claude
+on('POST', '/auth/configurar', null, ({ body, req, res }) => {
+  if (!needsSetup()) throw Object.assign(new Error('O painel já foi configurado. Entre com sua senha.'), { status: 409 });
+  const senha = String(body.senha || '');
+  const claude = String(body.claude || '').trim();
+  if (senha.length < 8) throw Object.assign(new Error('A senha precisa ter pelo menos 8 caracteres.'), { status: 400 });
+  if (!/^sk-ant-/.test(claude)) throw Object.assign(new Error('A chave do Claude começa com sk-ant-'), { status: 400 });
+  setS('painel_hash', hashPass(senha));
+  setS('cfg_claude', claude); cfg.anthropicKey = claude;
+  const nome = String(body.nome || '').trim().slice(0, 60);
+  if (nome) { setS('cfg_nome', nome); cfg.userName = nome; }
+  setS('cfg_whatsapp', !!body.whatsapp); cfg.whatsapp = !!body.whatsapp;
+  if (cfg.whatsapp) startWhatsApp();
+  openSession(req, res);
   return { ok: true };
 });
 on('POST', '/auth/sair', null, ({ res }) => { res.setHeader('Set-Cookie', 'orbita=; Path=/; Max-Age=0'); return { ok: true }; });
-on('GET', '/api/painel/sessao', null, ({ req }) => ({ logado: session(req), nome: cfg.userName }));
+on('GET', '/api/painel/sessao', null, ({ req }) => ({ logado: !!session(req), nome: cfg.userName, configurar: needsSetup() }));
 on('GET', '/api/painel/semanas', 'painel', () => lastWeeks(8));
 on('GET', '/api/painel/semana', 'painel', ({ url }) => weekWithTips(Number(url.searchParams.get('inicio')) || startOfWeek()));
 on('GET', '/api/painel/exportar', 'painel', async ({ url, res }) => {
@@ -119,6 +149,17 @@ on('POST', '/api/painel/microsoft/id', 'painel', ({ body }) => {
 });
 on('POST', '/api/painel/microsoft/conectar', 'painel', () => startLogin());
 on('POST', '/api/painel/ler-agora', 'painel', () => cycle(true));
+on('POST', '/api/painel/claude', 'painel', ({ body }) => {
+  const k = String(body.chave || '').trim();
+  if (!/^sk-ant-/.test(k)) throw Object.assign(new Error('A chave do Claude começa com sk-ant-'), { status: 400 });
+  setS('cfg_claude', k); cfg.anthropicKey = k;
+  return { ok: true };
+});
+on('POST', '/api/painel/whatsapp', 'painel', ({ body }) => {
+  setS('cfg_whatsapp', !!body.ativo); cfg.whatsapp = !!body.ativo;
+  if (cfg.whatsapp) startWhatsApp();
+  return { ok: true, aviso: cfg.whatsapp ? null : 'Desligado. Reinicie o servidor para desconectar a sessão atual.' };
+});
 
 // ---- servidor HTTP ----
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };

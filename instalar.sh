@@ -3,9 +3,11 @@
 #   curl -fsSL https://raw.githubusercontent.com/jorgeladeira08/orbita-sol/main/instalar.sh | sudo bash
 set -euo pipefail
 REPO="${REPO:-jorgeladeira08/orbita-sol}"
+AUTO="${AUTO:-0}"   # AUTO=1: instalação sem perguntas (a senha e a chave são criadas no painel)
 DIR=/opt/orbita-sol
 
 [ "$(id -u)" = 0 ] || { echo "Rode com sudo: curl -fsSL ... | sudo bash"; exit 1; }
+export DEBIAN_FRONTEND=noninteractive
 echo
 echo "=============================================="
 echo "   Instalando a Sol (Órbita) no seu servidor"
@@ -28,6 +30,13 @@ set_env() { K="$1" V="$2" awk 'BEGIN{k=ENVIRON["K"];v=ENVIRON["V"]} index($0,k"=
 if [ ! -f .env ]; then
   IP=$(curl -fsS https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
   DOM_PADRAO="${IP//./-}.sslip.io"
+fi
+if [ ! -f .env ] && [ "$AUTO" = 1 ]; then
+  cp .env.exemplo .env
+  set_env DOMINIO "$DOM_PADRAO"; set_env REPO "$REPO"; set_env WHATSAPP_ATIVO nao
+  chmod 600 .env
+fi
+if [ ! -f .env ]; then
   echo
   echo "Responda as perguntas (Enter aceita o valor entre colchetes)."
   NOME=$(ask "Seu nome: ")
@@ -62,6 +71,11 @@ if [ "$MEM_MB" -lt 1800 ] && ! swapon --show | grep -q .; then
   grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
+# Atualização automática todas as madrugadas (servidor sempre na versão mais nova)
+cat > /etc/cron.d/orbita-sol <<CRON
+30 4 * * * root $DIR/atualizar.sh >> /var/log/orbita-atualizar.log 2>&1
+CRON
+
 mkdir -p dados
 echo "> Subindo a Sol (a primeira vez leva alguns minutos)…"
 docker compose up -d --build
@@ -72,6 +86,6 @@ echo
 echo "=============================================="
 echo " Pronto! A Sol está no ar."
 echo " Painel (no computador): https://$DOM"
-echo " Usuário: admin   Senha: a que você criou"
+echo " Usuário: admin   Senha: a que você criou (ou crie no primeiro acesso)"
 echo " Próximo passo: entre no painel › Conexões."
 echo "=============================================="
