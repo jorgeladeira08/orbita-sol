@@ -1,0 +1,701 @@
+// Órbita / Sol — servidor no Supabase (Edge Function + Postgres + pg_cron).
+// Grátis e sem cartão. Lê Outlook/Teams a cada 10 min, recebe o WhatsApp pelo app Android,
+// organiza tarefas com o Claude, conversa por voz, avisa o celular e alimenta o painel.
+import postgres from "npm:postgres@3.4.5";
+
+const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, {
+  prepare: false, max: 3, idle_timeout: 20,
+  types: { bigint: { to: 20, from: [20], serialize: (x: number) => String(x), parse: (x: string) => Number(x) } },
+});
+
+/* ================= utilidades ================= */
+const HOUR = 36e5, DAY = 864e5, OFF = -3 * HOUR; // America/Sao_Paulo (sem horário de verão)
+const p2 = (n: number) => String(n).padStart(2, "0");
+const L = (ms: number) => new Date(ms + OFF);
+const hm = (ms: number) => { const d = L(ms); return `${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`; };
+const ddmm = (ms: number) => { const d = L(ms); return `${p2(d.getUTCDate())}/${p2(d.getUTCMonth() + 1)}`; };
+const DIAS = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+const weekday = (ms: number) => DIAS[L(ms).getUTCDay()];
+const startOfDay = (ms = Date.now()) => { const d = L(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - OFF; };
+const startOfWeek = (ms = Date.now()) => { const s = startOfDay(ms); return s - ((L(s).getUTCDay() + 6) % 7) * DAY; };
+const atTime = (day: number, hhmm: string) => { const [h, m] = hhmm.split(":").map(Number); return startOfDay(day) + h * HOUR + m * 60000; };
+const isoLocal = (ms = Date.now()) => { const d = L(ms); return `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}T${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:00-03:00`; };
+const period = (ms = Date.now()) => { const h = L(ms).getUTCHours(); return h >= 5 && h < 12 ? "manha" : h >= 12 && h < 18 ? "tarde" : "noite"; };
+function prazoLabel(ms: number | null) {
+  if (!ms) return "Sem prazo";
+  const diff = Math.round((startOfDay(ms) - startOfDay()) / DAY), h = hm(ms), hs = h === "23:59" ? "" : ` ${h}`;
+  if (ms < Date.now()) return `Atrasada · ${diff === 0 ? "hoje" : ddmm(ms)}${hs}`;
+  if (diff === 0) return `Hoje${hs}`;
+  if (diff === 1) return `Amanhã${hs}`;
+  if (diff < 7) return weekday(ms).replace(/^./, (c) => c.toUpperCase()) + hs;
+  return ddmm(ms) + hs;
+}
+const SRC: Record<string, string> = { outlook: "Outlook", teams: "Teams", whatsapp: "WhatsApp", sol: "Sol (voz)" };
+const RANK: Record<string, number> = { alta: 0, media: 1, baixa: 2 };
+class HttpErr extends Error { constructor(public status: number, msg: string) { super(msg); } }
+const fail = (status: number, msg: string): never => { throw new HttpErr(status, msg); };
+
+async function getS<T = any>(k: string, def: T | null = null): Promise<T | null> {
+  const r = await sql`select value from sol.settings where key=${k}`;
+  return r.length && r[0].value !== null ? r[0].value as T : def;
+}
+async function setS(k: string, v: unknown) {
+  await sql`insert into sol.settings(key,value) values(${k}, (${JSON.stringify(v ?? null)}::text)::jsonb)
+            on conflict(key) do update set value=excluded.value`;
+}
+
+const enc = new TextEncoder();
+const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+async function sha(s: string) { return hex(await crypto.subtle.digest("SHA-256", enc.encode(s))); }
+async function same(a: string, b: string) {
+  const [x, y] = [await sha(a), await sha(b)]; let d = 0; for (let i = 0; i < x.length; i++) d |= x.charCodeAt(i) ^ y.charCodeAt(i); return d === 0;
+}
+async function hmac(secret: string, v: string) {
+  const k = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hex(await crypto.subtle.sign("HMAC", k, enc.encode(v)));
+}
+async function hashPass(p: string, salt = hex(crypto.getRandomValues(new Uint8Array(16)).buffer)) {
+  const k = await crypto.subtle.importKey("raw", enc.encode(p), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(salt), iterations: 120000, hash: "SHA-256" }, k, 256);
+  return `${salt}:${hex(bits)}`;
+}
+
+/* ================= configuração ================= */
+const MODEL_CHAT = "claude-sonnet-5-5", MODEL_FAST = "claude-haiku-5-5", WEB_SEARCH = "web_search_20250305";
+const claudeKey = () => getS<string>("cfg_claude", "");
+const userName = async () => (await getS<string>("cfg_nome", "")) || "";
+const gestaoAtiva = async () => (await getS<boolean>("gestao", true)) !== false;
+
+/* ================= avisos para o celular ================= */
+async function push(d: { tipo?: string; nivel?: string; titulo: string; texto?: string; id?: number }) {
+  await sql`insert into sol.outbox(tipo,nivel,titulo,texto,tarefa,at)
+            values(${d.tipo || "aviso"}, ${d.nivel || "baixa"}, ${d.titulo}, ${d.texto || ""}, ${d.id || null}, ${Date.now()})`;
+  await sql`delete from sol.outbox where at < ${Date.now() - 7 * DAY}`;
+}
+async function waitNotices(desde: number, esperar: number) {
+  await setS("celular_visto", Date.now());
+  const ultimo = Number((await sql`select coalesce(max(id),0) m from sol.outbox`)[0].m);
+  if (desde < 0) return { ultimo, avisos: [] };
+  const list = async () => (await sql`select * from sol.outbox where id > ${desde} order by id limit 20`)
+    .map((o: any) => ({ id: o.id, tipo: o.tipo, nivel: o.nivel, titulo: o.titulo, texto: o.texto, tarefa: o.tarefa || 0 }));
+  let items = await list();
+  const end = Date.now() + Math.min(25, Math.max(0, esperar)) * 1000;
+  while (!items.length && Date.now() < end) { await new Promise((r) => setTimeout(r, 2000)); items = await list(); }
+  return { ultimo: items.length ? items[items.length - 1].id : Math.max(desde, 0), avisos: items };
+}
+
+/* ================= Claude ================= */
+async function claude(body: Record<string, unknown>) {
+  const key = await claudeKey();
+  if (!key) fail(400, "Falta a chave do Claude (painel › Conexões).");
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": key!, "anthropic-version": "2023-06-01" },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(`Claude ${r.status}: ${(j.error?.message || JSON.stringify(j)).slice(0, 300)}`);
+  return j;
+}
+
+/* ================= Microsoft (Outlook + Teams), login do próprio usuário ================= */
+const MS = "https://login.microsoftonline.com/organizations/oauth2/v2.0";
+const SCOPE = "offline_access User.Read Mail.Read Calendars.Read Chat.Read";
+const msClientId = () => getS<string>("ms_client_id", "");
+const form = (o: Record<string, string>) => ({ method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o) });
+function msFriendly(m: string) {
+  return /AADSTS65001|AADSTS90094|admin|administrador/i.test(m)
+    ? "Sua empresa exige aprovação de um administrador para este app. Só a TI consegue liberar." : m.slice(0, 300);
+}
+async function saveTokens(j: any) {
+  await setS("ms_tok", { access: j.access_token, refresh: j.refresh_token, exp: Date.now() + (j.expires_in - 60) * 1000 });
+}
+async function msStart() {
+  const id = await msClientId();
+  if (!id) fail(400, "Informe primeiro o ID do app Microsoft.");
+  const r = await fetch(`${MS}/devicecode`, form({ client_id: id!, scope: SCOPE }));
+  const j = await r.json();
+  if (!r.ok) fail(400, msFriendly(j.error_description || "Falha ao iniciar o login"));
+  await setS("ms_device", { code: j.device_code, user_code: j.user_code, link: j.verification_uri, exp: Date.now() + j.expires_in * 1000 });
+  await setS("ms_erro", null);
+  return { status: "aguardando", codigo: j.user_code, link: j.verification_uri };
+}
+async function msPollDevice() {
+  const d = await getS<any>("ms_device");
+  if (!d) return;
+  if (Date.now() > d.exp) { await setS("ms_device", null); await setS("ms_erro", "O código expirou. Clique em Conectar de novo."); return; }
+  const r = await fetch(`${MS}/token`, form({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", client_id: (await msClientId())!, device_code: d.code }));
+  const j = await r.json();
+  if (j.access_token) {
+    await saveTokens(j); await setS("ms_device", null); await setS("ms_erro", null);
+    const me = await (await fetch("https://graph.microsoft.com/v1.0/me?$select=id,displayName,userPrincipalName", { headers: { Authorization: `Bearer ${j.access_token}` } })).json();
+    await setS("ms_me", { id: me.id, nome: me.displayName }); await setS("ms_conta", me.userPrincipalName || me.displayName);
+  } else if (j.error && !["authorization_pending", "slow_down"].includes(j.error)) {
+    await setS("ms_device", null); await setS("ms_erro", msFriendly(j.error_description || j.error));
+  }
+}
+async function msToken(): Promise<string | null> {
+  const t = await getS<any>("ms_tok");
+  if (!t) return null;
+  if (t.exp > Date.now()) return t.access;
+  const r = await fetch(`${MS}/token`, form({ grant_type: "refresh_token", client_id: (await msClientId())!, refresh_token: t.refresh, scope: SCOPE }));
+  const j = await r.json();
+  if (!j.access_token) { await setS("ms_tok", null); await setS("ms_conta", null); await setS("ms_erro", "A sessão da Microsoft expirou. Conecte de novo."); return null; }
+  await saveTokens(j);
+  return j.access_token;
+}
+async function msStatus() {
+  const d = await getS<any>("ms_device");
+  if (d) { await msPollDevice(); }
+  const d2 = await getS<any>("ms_device");
+  if (d2) return { status: "aguardando", codigo: d2.user_code, link: d2.link };
+  const conta = await getS<string>("ms_conta");
+  if (conta) return { status: "conectado", conta };
+  const erro = await getS<string>("ms_erro");
+  return erro ? { status: "erro", erro } : { status: "desconectado" };
+}
+async function graph(path: string, token: string, headers: Record<string, string> = {}) {
+  const r = await fetch(path.startsWith("http") ? path : `https://graph.microsoft.com/v1.0${path}`, { headers: { Authorization: `Bearer ${token}`, ...headers } });
+  if (!r.ok) throw new Error(`Graph ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+const strip = (h: string) => String(h || "").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ")
+  .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/\s+/g, " ").trim();
+const gdate = (s: string) => Date.parse(String(s).slice(0, 19) + "Z");
+
+async function pullMicrosoft(since: number) {
+  const tok = await msToken();
+  if (!tok) return null;
+  const out = { emails: 0, chats: 0, eventos: 0 };
+  const sinceIso = new Date(since).toISOString();
+  const mail = await graph(`/me/mailFolders/inbox/messages?$filter=receivedDateTime ge ${sinceIso}&$orderby=receivedDateTime desc&$top=50&$select=id,subject,from,receivedDateTime,body`, tok, { Prefer: 'outlook.body-content-type="text"' });
+  for (const m of mail.value || []) {
+    const r = await sql`insert into sol.items(source,ext_id,sender,subject,text,received_at)
+      values('outlook', ${"mail:" + m.id}, ${m.from?.emailAddress?.name || m.from?.emailAddress?.address || ""}, ${m.subject || "(sem assunto)"},
+             ${String(m.body?.content || "").slice(0, 6000)}, ${Date.parse(m.receivedDateTime)}) on conflict (ext_id) do nothing`;
+    out.emails += r.count;
+  }
+  let me = await getS<any>("ms_me");
+  if (!me) { const x = await graph("/me?$select=id,displayName", tok); me = { id: x.id, nome: x.displayName }; await setS("ms_me", me); }
+  const chats = await graph("/me/chats?$expand=lastMessagePreview&$top=50", tok);
+  for (const c of chats.value || []) {
+    const lp = c.lastMessagePreview;
+    if (!lp || Date.parse(lp.createdDateTime) <= since) continue;
+    const msgs = await graph(`/me/chats/${c.id}/messages?$top=20`, tok);
+    for (const m of msgs.value || []) {
+      const at = Date.parse(m.createdDateTime);
+      if (at <= since || m.messageType !== "message" || m.from?.user?.id === me.id) continue;
+      const r = await sql`insert into sol.items(source,ext_id,sender,subject,text,received_at)
+        values('teams', ${"chat:" + m.id}, ${m.from?.user?.displayName || ""}, ${c.topic || (c.chatType === "oneOnOne" ? "Conversa no Teams" : "Grupo no Teams")},
+               ${strip(m.body?.content).slice(0, 3000)}, ${at}) on conflict (ext_id) do nothing`;
+      out.chats += r.count;
+    }
+  }
+  const a = startOfDay() - DAY, b = startOfDay() + 8 * DAY;
+  const ev = await graph(`/me/calendarView?startDateTime=${new Date(a).toISOString()}&endDateTime=${new Date(b).toISOString()}&$select=id,subject,start,end,isOnlineMeeting,organizer,isCancelled,isAllDay&$top=200&$orderby=start/dateTime`, tok, { Prefer: 'outlook.timezone="UTC"' });
+  await sql`delete from sol.events where start_at >= ${Date.now()} and start_at < ${b}`;
+  for (const e of ev.value || []) {
+    if (e.isCancelled || e.isAllDay) continue;
+    await sql`insert into sol.events(id,subject,start_at,end_at,online,organizer)
+      values(${e.id}, ${e.subject || "(sem título)"}, ${gdate(e.start.dateTime)}, ${gdate(e.end.dateTime)}, ${!!e.isOnlineMeeting}, ${e.organizer?.emailAddress?.name || ""})
+      on conflict (id) do update set subject=excluded.subject, start_at=excluded.start_at, end_at=excluded.end_at`;
+    out.eventos++;
+  }
+  return out;
+}
+
+/* ================= triagem: mensagens -> tarefas, avisos, temas ================= */
+const TRIAGEM = (nome: string) => `Você é o motor de triagem da Sol, assistente pessoal de ${nome || "um profissional"}. Você recebe mensagens novas do Outlook, Teams e WhatsApp e NÃO pode deixar nada passar.
+Para cada mensagem identifique pedidos, compromissos e prazos, e também temas citados de passagem (por exemplo, um assunto no fim de um email ou no meio de uma conversa) que exijam ação ou decisão do usuário.
+Importância:
+- alta: prazo em até 24h, pedido de cliente ou de liderança/diretoria, palavras como urgente/hoje/agora/ASAP, risco de prejuízo.
+- media: prazo em até 3 dias, afeta outra tarefa, compromisso pessoal com data.
+- baixa: sem prazo, informativo, reconhecimento.
+Prazo: converta referências ("até quinta", "amanhã às 10h", "fim do dia") em data e hora ISO 8601 com fuso -03:00 a partir de agora. Fim do dia = 18:00. Sem prazo = null.
+Não duplique: se a mensagem trata de uma tarefa já aberta, use atualiza_tarefa_id com o id dela.
+Mensagens sem ação (avisos, confirmações, elogios, conversa social) entram com informativo=true. Elogios ao usuário: também reconhecimento=true.
+Ignore propaganda, newsletters, spam, mensagens automáticas e conversa trivial de grupos (não liste).
+Títulos curtos, começando com verbo, em português.`;
+const REGISTRAR = {
+  name: "registrar", description: "Registra as tarefas, avisos e temas encontrados nas mensagens.",
+  input_schema: {
+    type: "object", required: ["itens"],
+    properties: {
+      itens: {
+        type: "array", items: {
+          type: "object", required: ["mensagens", "titulo", "tema", "importancia", "motivo", "informativo"],
+          properties: {
+            mensagens: { type: "array", items: { type: "integer" } }, titulo: { type: "string" }, tema: { type: "string" },
+            prazo: { type: ["string", "null"] }, importancia: { type: "string", enum: ["alta", "media", "baixa"] },
+            motivo: { type: "string" }, informativo: { type: "boolean" }, reconhecimento: { type: "boolean" },
+            atualiza_tarefa_id: { type: ["integer", "null"] },
+          },
+        },
+      },
+    },
+  },
+};
+async function processNew() {
+  const created: any[] = [];
+  const nome = await userName();
+  for (let lote = 0; lote < 3; lote++) {
+    const items = await sql`select * from sol.items where processed=false order by received_at limit 30`;
+    if (!items.length) break;
+    const open = (await sql`select id,title,due_at from sol.tasks where status='aberta'`).map((t: any) => ({ id: t.id, titulo: t.title, prazo: prazoLabel(t.due_at) }));
+    const content = `Agora: ${isoLocal()} (${weekday(Date.now())}).\nTarefas abertas: ${JSON.stringify(open)}\n\nMensagens novas:\n` +
+      items.map((i: any) => `[${i.id}] ${SRC[i.source]} | de: ${i.sender} | ${i.subject} | ${ddmm(i.received_at)} ${hm(i.received_at)}\n${String(i.text).slice(0, 2500)}`).join("\n---\n");
+    const res = await claude({ model: MODEL_FAST, max_tokens: 4000, system: TRIAGEM(nome), messages: [{ role: "user", content }], tools: [REGISTRAR], tool_choice: { type: "tool", name: "registrar" } });
+    const itens = res.content.find((b: any) => b.type === "tool_use")?.input?.itens || [];
+    const now = Date.now();
+    for (const it of itens) {
+      const origin = items.filter((i: any) => (it.mensagens || []).includes(i.id));
+      const src: any = origin[0] || {};
+      const due = it.prazo ? Date.parse(it.prazo) || null : null;
+      const fontes = origin.map((o: any) => `${SRC[o.source]}: ${o.sender}`).join(", ") || SRC[src.source] || "";
+      const evidence = origin.map((o: any) => `${SRC[o.source]} de ${o.sender}, ${ddmm(o.received_at)}: ${o.subject}`).join(" | ");
+      if (it.atualiza_tarefa_id) {
+        const [u] = await sql`select * from sol.tasks where id=${it.atualiza_tarefa_id} and status='aberta'`;
+        if (u) {
+          const imp = RANK[it.importancia] < RANK[u.importance] ? it.importancia : u.importance;
+          await sql`update sol.tasks set due_at=coalesce(${due}, due_at), importance=${imp}, reason=${it.motivo},
+                    evidence=${[u.evidence, evidence].filter(Boolean).join(" | ")} where id=${u.id}`;
+          continue;
+        }
+      }
+      if (it.informativo) {
+        const [n] = await sql`insert into sol.notices(title,source,sender,importance,reason,recognition,created_at)
+          values(${it.titulo}, ${src.source || "outlook"}, ${src.sender || ""}, ${it.importancia}, ${it.motivo}, ${!!it.reconhecimento}, ${now}) returning id`;
+        await sql`insert into sol.themes(name,sources,needs_action,notice_id,created_at) values(${it.tema}, ${fontes}, false, ${n.id}, ${now})`;
+        continue;
+      }
+      const [t] = await sql`insert into sol.tasks(title,source,sender,theme,due_at,importance,reason,created_at,item_ids,evidence)
+        values(${it.titulo}, ${src.source || "outlook"}, ${src.sender || ""}, ${it.tema}, ${due}, ${it.importancia}, ${it.motivo}, ${now},
+               ${JSON.stringify(it.mensagens || [])}, ${evidence}) returning *`;
+      await sql`insert into sol.themes(name,sources,needs_action,task_id,created_at) values(${it.tema}, ${fontes}, true, ${t.id}, ${now})`;
+      created.push(t);
+    }
+    await sql`update sol.items set processed=true where id in ${sql(items.map((i: any) => i.id))}`;
+  }
+  return created;
+}
+
+/* ================= ações ================= */
+function deferTo(para: string) {
+  const now = Date.now();
+  if (para === "uma_hora") return now + HOUR;
+  if (para === "segunda") { let d = startOfDay() + DAY; while (L(d).getUTCDay() !== 1) d += DAY; return atTime(d, "09:00"); }
+  const p = Date.parse(para);
+  return para && para !== "amanha" && !Number.isNaN(p) ? p : atTime(startOfDay() + DAY, "09:00");
+}
+const acoes = {
+  async concluir(id: number) {
+    const [t] = await sql`select * from sol.tasks where id=${id}`; if (!t) fail(404, "tarefa não encontrada");
+    await sql`update sol.tasks set status='feita', done_at=${Date.now()} where id=${id}`;
+    return { ok: true, titulo: t.title, no_prazo: !t.due_at || Date.now() <= t.due_at };
+  },
+  async reabrir(id: number) { await sql`update sol.tasks set status='aberta', done_at=null where id=${id}`; return { ok: true }; },
+  async adiar(id: number, para: string) {
+    const [t] = await sql`select * from sol.tasks where id=${id}`; if (!t) fail(404, "tarefa não encontrada");
+    const due = deferTo(para || "amanha");
+    await sql`update sol.tasks set due_at=${due}, deferred=true, reminded=false, reason='Adiada por você' where id=${id}`;
+    return { ok: true, titulo: t.title, novo_prazo: prazoLabel(due) };
+  },
+  async criar({ titulo, prazo, importancia }: any) {
+    const imp = ["alta", "media", "baixa"].includes(importancia) ? importancia : "media";
+    const due = prazo ? Date.parse(prazo) || null : null;
+    const [t] = await sql`insert into sol.tasks(title,source,sender,theme,due_at,importance,reason,created_at,evidence)
+      values(${String(titulo).slice(0, 120)}, 'sol', 'Você', 'Pedido por voz', ${due}, ${imp}, 'Criada por você', ${Date.now()}, 'Criada por voz com a Sol') returning id`;
+    return { ok: true, id: t.id, prazo: prazoLabel(due) };
+  },
+  async abertosHoje() {
+    return (await sql`select id,title,due_at,importance from sol.tasks where status='aberta' and due_at is not null and due_at < ${startOfDay() + DAY} order by due_at`)
+      .map((t: any) => ({ id: t.id, titulo: t.title, prazo: prazoLabel(t.due_at), importancia: t.importance }));
+  },
+};
+async function searchMessages(termo: string) {
+  const words = String(termo || "").toLowerCase().split(/\s+/).filter((w) => w.length > 2).slice(0, 5);
+  if (!words.length) return [];
+  const pats = words.map((w) => `%${w}%`);
+  return (await sql`select * from sol.items where received_at > ${Date.now() - 45 * DAY}
+      and (sender ilike any(${sql.array(pats)}) or subject ilike any(${sql.array(pats)}) or text ilike any(${sql.array(pats)}))
+      order by received_at desc limit 8`)
+    .map((i: any) => ({ origem: SRC[i.source], de: i.sender, quando: `${ddmm(i.received_at)} ${hm(i.received_at)}`, assunto: i.subject, trecho: String(i.text).slice(0, 600) }));
+}
+
+/* ================= conversa por voz ================= */
+const HUMOR: Record<string, string> = { manha: "animada", tarde: "leve e focada", noite: "tranquila" };
+const SOL = (nome: string) => `Você é a Sol, assistente pessoal de voz de ${nome || "seu usuário"} no app Órbita (Android).
+Personalidade: jovem, leve, calorosa e direta; português do Brasil informal ("tá", "bora", "pra"). Agora é ${weekday(Date.now())}, ${isoLocal()}; seu tom neste horário é ${HUMOR[period()]}.
+Sua resposta será FALADA em voz alta: frases curtas, sem markdown, listas, emojis, links ou símbolos. Em geral até 3 frases. Para explicações ou resultados de pesquisa, até 120 palavras, direto ao ponto.
+Você tem autonomia: use as ferramentas para agir (ver o dia, buscar nos emails/Teams/WhatsApp, criar, concluir e adiar tarefas, fechar o dia, pausar ou retomar a gestão) e pesquise na internet sempre que a pergunta envolver informação atual, fatos de que não tem certeza, preços, notícias, endereços ou quando pedirem. Confirme em uma frase o que fez.
+Nunca invente mensagens, pessoas, prazos ou números. Se não encontrar, diga.
+Dê sugestões práticas para otimizar o tempo quando fizer sentido.
+Se o usuário parecer cansado, ansioso ou sobrecarregado, comece com a marca #apoio, acolha primeiro e ofereça aliviar a agenda. Se ele contou uma conquista ou concluiu algo, comece com #elogio e comemore. Caso contrário, sem marca.`;
+const TOOLS = [
+  { name: "ver_dia", description: "Agenda de hoje, tarefas abertas com prazo e avisos recentes.", input_schema: { type: "object", properties: {} } },
+  { name: "buscar_mensagens", description: "Busca nos emails do Outlook, chats do Teams e mensagens do WhatsApp por palavras-chave.", input_schema: { type: "object", properties: { termo: { type: "string" } }, required: ["termo"] } },
+  { name: "criar_tarefa", description: "Cria uma tarefa.", input_schema: { type: "object", properties: { titulo: { type: "string" }, prazo: { type: ["string", "null"], description: "ISO 8601 com fuso, ou null" }, importancia: { type: "string", enum: ["alta", "media", "baixa"] } }, required: ["titulo", "importancia"] } },
+  { name: "concluir_tarefa", description: "Marca uma tarefa como concluída.", input_schema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] } },
+  { name: "adiar_tarefa", description: "Adia uma tarefa por decisão do usuário.", input_schema: { type: "object", properties: { id: { type: "integer" }, para: { type: "string", description: "uma_hora, amanha, segunda ou data ISO 8601" } }, required: ["id", "para"] } },
+  { name: "fechar_dia", description: "Lista o que tinha prazo até hoje e continua aberto.", input_schema: { type: "object", properties: {} } },
+  { name: "gestao", description: "Pausa (modo folga) ou retoma a leitura automática.", input_schema: { type: "object", properties: { ativa: { type: "boolean" } }, required: ["ativa"] } },
+];
+const EXEC: Record<string, (i: any) => Promise<unknown>> = {
+  ver_dia: async () => {
+    const d0 = startOfDay();
+    return {
+      agenda: (await sql`select subject,start_at,end_at from sol.events where start_at>=${d0} and start_at<${d0 + DAY} order by start_at`).map((e: any) => `${hm(e.start_at)}-${hm(e.end_at)} ${e.subject}`),
+      tarefas_abertas: (await sql`select * from sol.tasks where status='aberta' order by coalesce(due_at, 9e15) limit 25`).map((t: any) => ({ id: t.id, titulo: t.title, de: t.sender, origem: SRC[t.source], prazo: prazoLabel(t.due_at), importancia: t.importance })),
+      concluidas_hoje: Number((await sql`select count(*) n from sol.tasks where status='feita' and done_at>=${d0}`)[0].n),
+      avisos: (await sql`select title from sol.notices where created_at>=${d0 - DAY} order by id desc limit 8`).map((n: any) => n.title),
+    };
+  },
+  buscar_mensagens: async ({ termo }) => { const r = await searchMessages(termo); return r.length ? r : { resultado: "nada encontrado" }; },
+  criar_tarefa: (i) => acoes.criar(i),
+  concluir_tarefa: ({ id }) => acoes.concluir(id),
+  adiar_tarefa: ({ id, para }) => acoes.adiar(id, para),
+  fechar_dia: async () => ({ abertos: await acoes.abertosHoje() }),
+  gestao: async ({ ativa }) => { await setS("gestao", !!ativa); return { ok: true, gestao: ativa ? "ativa" : "modo folga" }; },
+};
+async function converse(texto: string) {
+  const rows = (await sql`select role,text from sol.chat order by id desc limit 12`).reverse();
+  const msgs: any[] = [];
+  for (const r of rows) {
+    const role = r.role === "eu" ? "user" : "assistant";
+    if (!msgs.length && role !== "user") continue;
+    if (msgs.length && msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content += `\n${r.text}`;
+    else msgs.push({ role, content: r.text });
+  }
+  if (msgs.length && msgs[msgs.length - 1].role === "user") msgs.pop();
+  msgs.push({ role: "user", content: texto });
+  await sql`insert into sol.chat(role,text,at) values('eu', ${texto}, ${Date.now()})`;
+  const tools = [...TOOLS, { type: WEB_SEARCH, name: "web_search", max_uses: 3, user_location: { type: "approximate", country: "BR", timezone: "America/Sao_Paulo" } }];
+  const system = SOL(await userName());
+  let res: any = null;
+  for (let i = 0; i < 8; i++) {
+    res = await claude({ model: MODEL_CHAT, max_tokens: 1200, system, messages: msgs, tools });
+    msgs.push({ role: "assistant", content: res.content });
+    if (res.stop_reason === "pause_turn") continue;
+    if (res.stop_reason !== "tool_use") break;
+    const results = [];
+    for (const b of res.content) {
+      if (b.type !== "tool_use") continue;
+      let out: unknown;
+      try { out = await EXEC[b.name](b.input || {}); } catch (e) { out = { erro: (e as Error).message }; }
+      results.push({ type: "tool_result", tool_use_id: b.id, content: JSON.stringify(out) });
+    }
+    msgs.push({ role: "user", content: results });
+  }
+  const raw = (res?.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("").trim();
+  const fontes = [...new Set((res?.content || []).flatMap((b: any) => (b.citations || []).map((c: any) => c.url)).filter(Boolean))].slice(0, 3);
+  const humor = /^\s*#apoio/i.test(raw) ? "apoio" : /^\s*#elogio/i.test(raw) ? "elogio" : null;
+  const out = raw.replace(/^\s*#(apoio|elogio)\s*/i, "").replace(/[*_#`]/g, "").trim() || "Pronto!";
+  await sql`insert into sol.chat(role,text,at) values('sol', ${out}, ${Date.now()})`;
+  return { texto: out, humor, fontes };
+}
+
+/* ================= voz neural (opcional, Azure) ================= */
+const PROS: Record<string, [string, string]> = { manha: ["+10%", "+8%"], tarde: ["+5%", "+5%"], noite: ["-3%", "+2%"], apoio: ["-5%", "+3%"], elogio: ["+12%", "+10%"] };
+async function speech(text: string, mood: string | null) {
+  const az = await getS<any>("cfg_azure");
+  if (!az?.key || !text) return null;
+  const [rate, pitch] = PROS[mood || ""] || PROS[period()];
+  const x = text.replace(/[<>&'"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", "'": "&apos;", '"': "&quot;" }[c]!));
+  const r = await fetch(`https://${az.region || "eastus"}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+    method: "POST",
+    headers: { "Ocp-Apim-Subscription-Key": az.key, "Content-Type": "application/ssml+xml", "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3", "User-Agent": "orbita-sol" },
+    body: `<speak version="1.0" xml:lang="pt-BR"><voice name="${az.voz || "pt-BR-ThalitaNeural"}"><prosody rate="${rate}" pitch="${pitch}">${x}</prosody></voice></speak>`,
+  });
+  if (!r.ok) return null;
+  const b = new Uint8Array(await r.arrayBuffer());
+  let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192));
+  return btoa(s);
+}
+
+/* ================= rotina ================= */
+async function cycle(force = false) {
+  if (!force && !(await gestaoAtiva())) return null;
+  const t0 = Date.now();
+  const log: Record<string, unknown> = { inicio: new Date(t0).toISOString() };
+  const since = Number(await getS<number>("ultima_leitura", t0 - DAY)) || t0 - DAY;
+  try { log.microsoft = await pullMicrosoft(since); } catch (e) { log.microsoftErro = (e as Error).message; }
+  await setS("ultima_leitura", t0 - 60000);
+  let novas: any[] = [];
+  if (await claudeKey()) { try { novas = await processNew(); } catch (e) { log.triagemErro = (e as Error).message; } }
+  log.novas = novas.length;
+  for (const t of novas.filter((t) => t.importance === "alta")) {
+    await push({ tipo: "alerta", nivel: "alta", id: t.id, titulo: t.title, texto: `${t.sender ? t.sender + " · " : ""}${SRC[t.source]} · ${prazoLabel(t.due_at)}. ${t.reason}` });
+    await sql`update sol.tasks set alerted=true where id=${t.id}`;
+  }
+  const outras = novas.filter((t) => t.importance !== "alta");
+  if (outras.length) await push({ tipo: "aviso", nivel: outras.some((t) => t.importance === "media") ? "media" : "baixa", titulo: outras.length === 1 ? outras[0].title : `${outras.length} novas tarefas`, texto: outras.slice(0, 4).map((t) => `${t.title} (${prazoLabel(t.due_at)})`).join(" · ") });
+  // lembra 1 hora antes do prazo (e atrasadas, uma vez)
+  for (const t of await sql`select * from sol.tasks where status='aberta' and reminded=false and due_at is not null and due_at <= ${Date.now() + HOUR}`) {
+    await push({ tipo: t.importance === "alta" ? "alerta" : "aviso", nivel: t.importance, id: t.id, titulo: t.due_at < Date.now() ? `Atrasada: ${t.title}` : `Prazo às ${hm(t.due_at)}: ${t.title}`, texto: `${t.sender ? t.sender + " · " : ""}${t.reason || ""}` });
+    await sql`update sol.tasks set reminded=true where id=${t.id}`;
+  }
+  await setS("proxima_leitura", t0 + 10 * 60000);
+  await setS("log_leitura", log);
+  return log;
+}
+async function tick() {
+  const now = Date.now(), today = startOfDay(), key = String(today), dow = L(now).getUTCDay();
+  if (await gestaoAtiva()) {
+    await cycle();
+    if (dow !== 0 && dow !== 6) {
+      if (now >= atTime(today, "07:30") && (await getS("bomdia_em")) !== key) {
+        await setS("bomdia_em", key);
+        const ev = await sql`select * from sol.events where start_at>=${today} and start_at<${today + DAY} order by start_at`;
+        const hoje = await acoes.abertosHoje(); const altas = hoje.filter((t: any) => t.importancia === "alta").length;
+        await push({ tipo: "bomdia", nivel: "baixa", titulo: "Bom dia! Seu dia está organizado", texto: `${hoje.length} entregas com prazo hoje${altas ? `, ${altas} de alta importância` : ""} e ${ev.length} compromissos${ev[0] ? `. Primeiro: ${hm(ev[0].start_at)} ${ev[0].subject}` : ""}.` });
+      }
+      if (now >= atTime(today, "17:30") && (await getS("fechamento_em")) !== key) {
+        await setS("fechamento_em", key);
+        const ab = await acoes.abertosHoje();
+        await push({ tipo: "fechamento", nivel: ab.length ? "media" : "baixa", titulo: "Fechamento do dia", texto: ab.length ? `Ficou ${ab.length === 1 ? "1 item" : ab.length + " itens"} de hoje: ${ab.slice(0, 4).map((t: any) => t.titulo).join("; ")}. Fazer agora ou deixar para amanhã?` : "Tudo que tinha prazo hoje foi feito. Que dia!" });
+      }
+    }
+  }
+  if (dow === 5 && now >= atTime(today, "18:00") && (await getS("dicas_em")) !== key) { await setS("dicas_em", key); try { await weekWithTips(startOfWeek()); } catch { /* sem chave */ } }
+}
+
+/* ================= resumo do dia (app) ================= */
+const SAUD: Record<string, (n: number, a: number, f: number, p: number) => [string, string]> = {
+  manha: (n, a) => ["Bom dia!", n ? `Bora? Hoje tem ${n} ${n === 1 ? "entrega" : "entregas"} com prazo${a ? `, ${a} importante${a > 1 ? "s" : ""} de verdade` : ""}. Começamos pela mais importante?` : "Nada com prazo hoje. Que tal adiantar algo da semana?"],
+  tarde: (n, _a, f) => ["Boa tarde!", `Você já fechou ${f} ${f === 1 ? "tarefa" : "tarefas"}, tá indo bem! ${n ? `Faltam ${n} com prazo hoje. Uma de cada vez.` : "Nada mais com prazo hoje."}`],
+  noite: (_n, _a, f, p) => ["Boa noite", `Dia produtivo: ${f} ${f === 1 ? "tarefa concluída" : "tarefas concluídas"}. Deixei ${p} pendências organizadas pra amanhã, pode descansar.`],
+};
+async function today() {
+  const d0 = startOfDay(), d1 = d0 + DAY;
+  const tarefas = (await sql`select * from sol.tasks where status='aberta' or (status='feita' and done_at>=${d0})
+      order by status='feita', case importance when 'alta' then 0 when 'media' then 1 else 2 end, coalesce(due_at, 9e15) limit 80`)
+    .map((t: any) => ({ id: t.id, titulo: t.title, origem: t.source, de: t.sender || "", prazo: prazoLabel(t.due_at), prazoMs: t.due_at || 0, importancia: t.importance, motivo: t.reason || "", feita: t.status === "feita", adiada: !!t.deferred, tema: t.theme || "" }));
+  const agenda = [
+    ...(await sql`select * from sol.events where start_at>=${d0} and start_at<${d1} order by start_at`).map((e: any) => ({ inicio: hm(e.start_at), inicioMs: e.start_at, titulo: e.subject, tipo: /foco|focus/i.test(e.subject) ? "foco" : "reuniao", detalhe: e.online ? "Reunião no Teams" : "Compromisso" })),
+    ...tarefas.filter((t) => !t.feita && t.prazoMs >= d0 && t.prazoMs < d1).map((t) => ({ inicio: hm(t.prazoMs), inicioMs: t.prazoMs, titulo: `Prazo: ${t.titulo}`, tipo: "prazo", detalhe: `${t.importancia === "alta" ? "Alta" : t.importancia === "media" ? "Média" : "Baixa"} · ${SRC[t.origem] || ""}` })),
+  ].sort((a, b) => a.inicioMs - b.inicioMs);
+  const temas = [];
+  for (const th of await sql`select * from sol.themes where created_at>=${d0} order by id desc limit 40`) {
+    const t = th.task_id ? (await sql`select status,due_at from sol.tasks where id=${th.task_id}`)[0] : null;
+    temas.push({ id: th.id, tema: th.name, fontes: th.sources || "", status: t ? (t.status === "feita" ? "Concluída" : `Tarefa · ${prazoLabel(t.due_at)}`) : "Sem ação necessária", podeCriar: !t });
+  }
+  const avisos = (await sql`select * from sol.notices where created_at>=${Date.now() - 2 * DAY} order by id desc limit 30`)
+    .map((n: any) => ({ id: n.id, titulo: n.title, origem: n.source, de: n.sender || "", importancia: n.importance, motivo: n.reason || "" }));
+  const contagem = Object.fromEntries((await sql`select source, count(*) n from sol.items where received_at>=${d0} group by source`).map((r: any) => [r.source, Number(r.n)]));
+  const ab = tarefas.filter((t) => !t.feita && t.prazoMs && t.prazoMs < d1), feitas = tarefas.filter((t) => t.feita).length;
+  const ativa = await gestaoAtiva();
+  const [titulo, texto] = ativa ? SAUD[period()](ab.length, ab.filter((t) => t.importancia === "alta").length, feitas, tarefas.filter((t) => !t.feita).length)
+    : ["Modo folga", "Pausei a leitura e os alertas. Aproveite, eu cuido de tudo quando você voltar."];
+  return { agora: Date.now(), periodo: period(), saudacao: { titulo, texto }, gestao: { ativa, proximaLeitura: await getS("proxima_leitura", 0), ultimaLeitura: await getS("ultima_leitura", 0) }, contagem, agenda, tarefas, temas, avisos };
+}
+
+/* ================= relatórios (painel) ================= */
+const isFoco = (s: string) => /\b(foco|focus|bloqueio|deep work)\b/i.test(s || "");
+const hours = (evs: any[]) => Math.round(evs.reduce((a, e) => a + Math.max(0, e.end_at - e.start_at), 0) / HOUR * 10) / 10;
+async function weekMetrics(ws: number) {
+  const we = ws + 7 * DAY;
+  const done = await sql`select * from sol.tasks where status='feita' and done_at>=${ws} and done_at<${we} order by done_at desc`;
+  const onTime = done.filter((t: any) => !t.due_at || t.done_at <= t.due_at).length;
+  const created = await sql`select created_at, source from sol.tasks where created_at>=${ws} and created_at<${we}`;
+  const pend = Number((await sql`select count(*) n from sol.tasks where created_at<${Math.min(we, Date.now())} and (status='aberta' or (status='feita' and done_at>=${we}))`)[0].n);
+  const ev = (await sql`select * from sol.events where start_at>=${ws} and start_at<${we}`).filter((e: any) => e.end_at - e.start_at < 10 * HOUR);
+  const msgs = await sql`select source, count(*) n from sol.items where received_at>=${ws} and received_at<${we} group by source`;
+  const rec = await sql`select * from sol.notices where recognition=true and created_at>=${ws} and created_at<${we}`;
+  const dias = [0, 1, 2, 3, 4, 5, 6].map((i) => { const a = ws + i * DAY, b = a + DAY; return { dia: ddmm(a), entregas: done.filter((t: any) => t.done_at >= a && t.done_at < b).length, novas: created.filter((t: any) => t.created_at >= a && t.created_at < b).length }; });
+  const fontes: Record<string, number> = {};
+  for (const c of created) fontes[SRC[c.source] || c.source] = (fontes[SRC[c.source] || c.source] || 0) + 1;
+  const evidencias = [
+    ...done.map((t: any) => ({ data: ddmm(t.done_at), entrega: t.title, para: t.sender || "", origem: SRC[t.source] || t.source, evidencia: t.evidence || "", resultado: !t.due_at ? "Entregue" : t.done_at <= t.due_at ? (t.due_at - t.done_at > DAY ? "Antes do prazo" : "No prazo") : "Após o prazo" })),
+    ...rec.map((r: any) => ({ data: ddmm(r.created_at), entrega: r.title, para: r.sender || "", origem: SRC[r.source] || r.source, evidencia: "Reconhecimento recebido", resultado: "Elogio" })),
+  ];
+  return { inicio: ws, rotulo: `${ddmm(ws)} a ${ddmm(ws + 4 * DAY)}`, parcial: Date.now() < we, entregas: done.length, noPrazo: done.length ? Math.round(onTime / done.length * 100) : null, pendencias: pend, novas: created.length, reunioes: hours(ev.filter((e: any) => !isFoco(e.subject))), foco: hours(ev.filter((e: any) => isFoco(e.subject))), mensagens: Object.fromEntries(msgs.map((m: any) => [SRC[m.source] || m.source, Number(m.n)])), fontes, dias, evidencias };
+}
+async function lastWeeks(n = 8) {
+  const cur = startOfWeek(), out = [];
+  for (let i = n - 1; i >= 0; i--) { const m = await weekMetrics(cur - 7 * i * DAY); out.push({ inicio: m.inicio, rotulo: m.rotulo, parcial: m.parcial, entregas: m.entregas, noPrazo: m.noPrazo, pendencias: m.pendencias }); }
+  return out;
+}
+async function weekWithTips(ws: number) {
+  const m = await weekMetrics(ws), prev = await weekMetrics(ws - 7 * DAY);
+  const [saved] = await sql`select * from sol.reports where week=${ws}`;
+  let dicas = saved ? saved.json : null;
+  if ((!saved || (m.parcial && Date.now() - saved.at > 6 * HOUR)) && (await claudeKey()) && (m.entregas || m.novas)) {
+    try {
+      const res = await claude({
+        model: MODEL_FAST, max_tokens: 1200,
+        system: "Você é a Sol, assistente de produtividade. Analise os números da semana do usuário e escreva 4 dicas práticas e específicas para a próxima semana, em português, citando os números. Seja honesto: aponte o que piorou também.",
+        messages: [{ role: "user", content: `Semana atual: ${JSON.stringify({ ...m, evidencias: m.evidencias.length })}\nSemana anterior: ${JSON.stringify({ ...prev, evidencias: prev.evidencias.length })}` }],
+        tools: [{ name: "dicas", description: "Registra as dicas", input_schema: { type: "object", properties: { dicas: { type: "array", items: { type: "object", properties: { titulo: { type: "string" }, texto: { type: "string" } }, required: ["titulo", "texto"] } } }, required: ["dicas"] } }],
+        tool_choice: { type: "tool", name: "dicas" },
+      });
+      dicas = res.content.find((b: any) => b.type === "tool_use")?.input?.dicas || [];
+      await sql`insert into sol.reports(week,json,at) values(${ws}, (${JSON.stringify(dicas)}::text)::jsonb, ${Date.now()}) on conflict(week) do update set json=excluded.json, at=excluded.at`;
+    } catch { /* mantém as anteriores */ }
+  }
+  return { ...m, anterior: prev, dicas: dicas || [] };
+}
+function exportWeek(m: any, formato: string) {
+  const dm = ddmm(m.inicio).replace("/", "-");
+  if (formato === "json") return { tipo: "application/json", nome: `orbita-semana-${dm}.json`, corpo: JSON.stringify(m, null, 2) };
+  if (formato === "txt") {
+    const br = (v: number) => String(v).replace(".", ",");
+    return { tipo: "text/plain; charset=utf-8", nome: `orbita-resumo-${dm}.txt`, corpo: [
+      `Semana ${m.rotulo}`, "", `• ${m.entregas} ${m.entregas === 1 ? "entrega" : "entregas"}${m.noPrazo != null ? `, ${m.noPrazo}% no prazo` : ""}`,
+      `• ${m.pendencias} ${m.pendencias === 1 ? "pendência aberta" : "pendências abertas"}`, `• ${br(m.foco)} h de foco e ${br(m.reunioes)} h em reuniões`, "",
+      "Principais entregas", ...m.evidencias.map((e: any) => `• ${e.entrega}${e.para ? ` (${e.para})` : ""}: ${e.resultado}. Evidência: ${e.evidencia}`),
+      "", "Dicas da Sol", ...(m.dicas || []).map((d: any) => `• ${d.titulo}: ${d.texto}`)].join("\n") };
+  }
+  const c = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  return { tipo: "text/csv; charset=utf-8", nome: `orbita-semana-${dm}.csv`, corpo: "﻿" + [
+    "dia;entregas;novas_tarefas", ...m.dias.map((d: any) => [d.dia, d.entregas, d.novas].join(";")), "",
+    "data;entrega;para;origem;evidencia;resultado", ...m.evidencias.map((e: any) => [e.data, e.entrega, e.para, e.origem, e.evidencia, e.resultado].map(c).join(";"))].join("\n") };
+}
+
+/* ================= autenticação ================= */
+async function appOk(req: Request) {
+  const tok = (await getS<string>("app_token"))!;
+  return same(req.headers.get("authorization") || "", `Bearer ${tok}`);
+}
+async function panelToken() {
+  const exp = String(Date.now() + 12 * HOUR);
+  return `${exp}.${await hmac((await getS<string>("session_secret"))!, exp)}`;
+}
+async function panelOk(req: Request) {
+  const a = req.headers.get("authorization") || "";
+  const m = a.match(/^Painel (\d+)\.([0-9a-f]+)$/);
+  if (!m || Number(m[1]) < Date.now()) return false;
+  return same(await hmac((await getS<string>("session_secret"))!, m[1]), m[2]);
+}
+const needsSetup = async () => !(await getS("painel_hash"));
+
+/* ================= rotas ================= */
+type Ctx = { req: Request; url: URL; body: any; params: Record<string, string> };
+const routes: { method: string; re: RegExp; auth: "app" | "painel" | "cron" | null; h: (c: Ctx) => Promise<unknown> }[] = [];
+const on = (method: string, p: string, auth: "app" | "painel" | "cron" | null, h: (c: Ctx) => Promise<unknown>) =>
+  routes.push({ method, re: new RegExp(`^${p.replace(/:(\w+)/g, "(?<$1>[^/]+)")}$`), auth, h });
+
+// App Android
+on("GET", "/api/app/hoje", "app", () => today());
+on("POST", "/api/app/gestao", "app", async ({ body }) => { await setS("gestao", !!body.ativa); return (await today()).gestao; });
+on("POST", "/api/app/ler-agora", "app", async () => { await cycle(true); return today(); });
+on("GET", "/api/app/avisos", "app", ({ url }) => waitNotices(Number(url.searchParams.get("desde") ?? -1), Number(url.searchParams.get("esperar") || 0)));
+on("POST", "/api/app/tarefas", "app", ({ body }) => acoes.criar(body));
+on("POST", "/api/app/tarefas/:id/acao", "app", ({ params, body }) => {
+  const id = Number(params.id);
+  if (body.acao === "concluir") return acoes.concluir(id);
+  if (body.acao === "reabrir") return acoes.reabrir(id);
+  if (body.acao === "adiar") return acoes.adiar(id, body.para || "amanha");
+  return fail(400, "ação inválida");
+});
+on("POST", "/api/app/temas/:id/tarefa", "app", async ({ params }) => {
+  const [th] = await sql`select * from sol.themes where id=${Number(params.id)}`;
+  if (!th) fail(404, "tema não encontrado");
+  const n = th.notice_id ? (await sql`select * from sol.notices where id=${th.notice_id}`)[0] : null;
+  const r = await acoes.criar({ titulo: n ? n.title : th.name, importancia: n?.importance || "media" });
+  await sql`update sol.themes set task_id=${r.id}, needs_action=true where id=${th.id}`;
+  return r;
+});
+on("GET", "/api/app/conversa", "app", async () => (await sql`select role,text,at from sol.chat order by id desc limit 40`).reverse().map((m: any) => ({ quem: m.role, texto: m.text, hora: hm(m.at) })));
+on("POST", "/api/app/sol", "app", async ({ body }) => {
+  const texto = String(body.texto || "").trim().slice(0, 2000);
+  if (!texto) fail(400, "texto vazio");
+  const r = await converse(texto);
+  return { ...r, audio: body.audio === false ? null : await speech(r.texto, r.humor) };
+});
+// WhatsApp: o app Android manda as mensagens que chegam nas notificações
+on("POST", "/api/app/whatsapp", "app", async ({ body }) => {
+  let n = 0;
+  for (const m of (body.mensagens || []).slice(0, 50)) {
+    const texto = String(m.texto || "").trim(); if (!texto) continue;
+    const r = await sql`insert into sol.items(source,ext_id,sender,subject,text,received_at)
+      values('whatsapp', ${"wa:" + String(m.id).slice(0, 120)}, ${String(m.de || "").slice(0, 120)}, ${m.conversa ? `Grupo ${String(m.conversa).slice(0, 100)}` : "Conversa no WhatsApp"},
+             ${texto.slice(0, 3000)}, ${Number(m.quando) || Date.now()}) on conflict (ext_id) do nothing`;
+    n += r.count;
+  }
+  return { ok: true, novas: n };
+});
+
+// Painel (desktop)
+on("GET", "/api/painel/sessao", null, async ({ req }) => ({ logado: await panelOk(req), nome: await userName(), configurar: await needsSetup() }));
+on("POST", "/auth/configurar", null, async ({ body }) => {
+  if (!(await needsSetup())) fail(409, "O painel já foi configurado. Entre com sua senha.");
+  const senha = String(body.senha || ""), key = String(body.claude || "").trim();
+  if (senha.length < 8) fail(400, "A senha precisa ter pelo menos 8 caracteres.");
+  if (!/^sk-ant-/.test(key)) fail(400, "A chave do Claude começa com sk-ant-");
+  await setS("painel_hash", await hashPass(senha)); await setS("cfg_claude", key);
+  if (body.nome) await setS("cfg_nome", String(body.nome).trim().slice(0, 60));
+  return { ok: true, token: await panelToken() };
+});
+on("POST", "/auth/entrar", null, async ({ body }) => {
+  const t = (await getS<any>("login_tries", { n: 0, ate: 0 }))!;
+  if (t.ate > Date.now()) fail(429, "Muitas tentativas. Espere alguns minutos.");
+  const h = await getS<string>("painel_hash");
+  const ok = !!h && String(body.usuario || "").trim().toLowerCase() === "admin" && (await same(await hashPass(String(body.senha || ""), h.split(":")[0]), h));
+  if (!ok) { t.n++; if (t.n >= 5) { t.ate = Date.now() + 10 * 60000; t.n = 0; } await setS("login_tries", t); fail(401, "Usuário ou senha incorretos."); }
+  await setS("login_tries", { n: 0, ate: 0 });
+  return { ok: true, token: await panelToken() };
+});
+on("GET", "/api/painel/semanas", "painel", () => lastWeeks(8));
+on("GET", "/api/painel/semana", "painel", ({ url }) => weekWithTips(Number(url.searchParams.get("inicio")) || startOfWeek()));
+on("GET", "/api/painel/exportar", "painel", async ({ url }) => exportWeek(await weekWithTips(Number(url.searchParams.get("inicio")) || startOfWeek()), url.searchParams.get("formato") || "csv"));
+on("GET", "/api/painel/conexoes", "painel", async ({ url }) => {
+  const base = `${Deno.env.get("SUPABASE_URL")}/functions/v1/sol`;
+  const visto = (await getS<number>("celular_visto", 0))!;
+  return {
+    microsoft: await msStatus(), msClientId: await msClientId(), ia: !!(await claudeKey()), voz: !!(await getS<any>("cfg_azure"))?.key,
+    gestao: await gestaoAtiva(), ultimaLeitura: await getS("ultima_leitura", 0), log: await getS("log_leitura"),
+    celular: { conectado: Date.now() - visto < 3 * 60000, vistoEm: visto, whatsapp: Number((await sql`select count(*) n from sol.items where source='whatsapp' and received_at>${Date.now() - DAY}`)[0].n) },
+    pareamento: { servidor: base, token: await getS("app_token"), link: `orbita://parear?s=${encodeURIComponent(base)}&t=${encodeURIComponent((await getS<string>("app_token"))!)}` },
+    apk: "https://github.com/jorgeladeira08/orbita-sol/releases/latest/download/Sol.apk", origem: url.origin,
+  };
+});
+on("POST", "/api/painel/microsoft/id", "painel", async ({ body }) => {
+  const id = String(body.id || "").trim();
+  if (!/^[0-9a-f-]{36}$/i.test(id)) fail(400, "O ID tem o formato 00000000-0000-0000-0000-000000000000");
+  await setS("ms_client_id", id); await setS("ms_tok", null); await setS("ms_conta", null);
+  return { ok: true };
+});
+on("POST", "/api/painel/microsoft/conectar", "painel", () => msStart());
+on("POST", "/api/painel/ler-agora", "painel", () => cycle(true));
+on("POST", "/api/painel/claude", "painel", async ({ body }) => {
+  const k = String(body.chave || "").trim(); if (!/^sk-ant-/.test(k)) fail(400, "A chave do Claude começa com sk-ant-");
+  await setS("cfg_claude", k); return { ok: true };
+});
+on("POST", "/api/painel/voz", "painel", async ({ body }) => {
+  await setS("cfg_azure", body.key ? { key: String(body.key).trim(), region: String(body.region || "eastus").trim(), voz: "pt-BR-ThalitaNeural" } : null); return { ok: true };
+});
+
+// Relógio (pg_cron a cada 10 minutos)
+on("POST", "/cron/tick", "cron", async () => {
+  // @ts-ignore EdgeRuntime existe no Supabase
+  EdgeRuntime.waitUntil(tick().catch((e) => console.error("tick", e)));
+  return { ok: true };
+});
+on("GET", "/saude", null, async () => ({ ok: true }));
+
+const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type, x-cron-secret", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
+const json = (status: number, data: unknown) => new Response(JSON.stringify(data), { status, headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/^\/(functions\/v1\/)?sol/, "") || "/";
+  try {
+    for (const r of routes) {
+      const m = r.method === req.method && path.match(r.re);
+      if (!m) continue;
+      if (r.auth === "app" && !(await appOk(req))) fail(401, "token do app inválido");
+      if (r.auth === "painel" && !(await panelOk(req))) fail(401, "faça login");
+      if (r.auth === "cron" && !(await same(req.headers.get("x-cron-secret") || "", (await getS<string>("cron_secret"))!))) fail(401, "não autorizado");
+      let body: any = {};
+      if (req.method === "POST") { try { body = await req.json(); } catch { body = {}; } }
+      return json(200, await r.h({ req, url, body, params: (m.groups || {}) as Record<string, string> }));
+    }
+    fail(404, "não encontrado");
+  } catch (e) {
+    const st = e instanceof HttpErr ? e.status : 500;
+    if (st >= 500) console.error(req.method, path, e);
+    return json(st, { erro: st < 500 ? (e as Error).message : `Erro interno: ${(e as Error).message}`.slice(0, 300) });
+  }
+  return json(404, { erro: "não encontrado" });
+});

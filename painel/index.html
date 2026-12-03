@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel da Sol</title>
+<link rel="icon" href="data:,">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#11122a);--ink:light-dark(#191a33,#f3f1ea);--mut:light-dark(#5d5f78,#a9abc6);--line:light-dark(#e6e3ef,#2c2e50);--panel:light-dark(#f6f4fb,#1a1c3b);--sun:#ffc42e;--indigo:#1f2150;--acc:#ff5a36;--ok:#2f8a5b;--bad:#e0412b}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.top{background:var(--sun);color:#1f2150;padding:10px max(4vw,16px);display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+.brand{font-weight:800;font-size:22px;letter-spacing:-.02em;margin-right:auto;display:flex;gap:10px;align-items:center}
+.nav{display:flex;flex-wrap:wrap;gap:6px}
+.nav button{border:0;background:none;color:#1f2150;font-weight:700;padding:10px 14px;border-radius:999px;min-height:44px}
+.nav button[aria-current=page]{background:#1f2150;color:var(--sun)}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{letter-spacing:-.02em;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(28px,4vw,44px);font-weight:800}
+h2{font-size:24px;font-weight:800;margin:30px 0 12px}
+h3{font-size:17px;font-weight:800}
+.mut{color:var(--mut)}.small{font-size:14px}
+.btn{border:1px solid var(--ink);background:var(--bg);border-radius:12px;padding:10px 14px;min-height:44px;font-weight:700;text-decoration:none;display:inline-flex;align-items:center}
+.btn.p{background:var(--indigo);color:#fff;border-color:var(--indigo)}
+.login{min-height:calc(100vh - 64px);display:grid;place-items:center;background:var(--indigo);padding:24px}
+.lcard{background:var(--bg);border-radius:22px;padding:28px;width:100%;max-width:380px}
+.lcard label{display:block;font-size:14px;font-weight:700;margin:14px 0 4px}
+.lcard input,select,.tools input{width:100%;border:1px solid var(--line);border-radius:12px;padding:11px 12px;font-size:16px;background:var(--bg);min-height:46px}
+.err{color:var(--bad);font-size:14px;min-height:22px;margin-top:8px}
+.head{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:end;justify-content:space-between;margin-bottom:18px}
+.head select{width:auto}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));gap:10px}
+.kpi{border-top:3px solid var(--ink);padding:10px 2px 0}
+.kpi b{display:block;font-size:clamp(28px,3.4vw,38px);font-weight:800;letter-spacing:-.02em;line-height:1.05;font-variant-numeric:tabular-nums;white-space:nowrap}
+.kpi span{font-size:13px;color:var(--mut)}
+.up{color:var(--ok);font-weight:700}.down{color:var(--bad);font-weight:700}
+.grid2{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:24px;margin-top:26px}
+.fig{position:relative;min-height:280px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font:13px Manrope,system-ui,sans-serif;fill:var(--mut);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mut);margin:6px 0}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.hrow{display:grid;grid-template-columns:110px minmax(0,1fr) 44px;gap:10px;align-items:center;font-size:14px;margin:8px 0}
+.hrow .bar{height:14px;border-radius:7px;background:var(--line);overflow:hidden}.hrow .bar i{display:block;height:100%;background:var(--indigo)}
+.hrow b{text-align:right;font-variant-numeric:tabular-nums}
+.tscroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:13px;color:var(--mut);font-weight:700;border-bottom:2px solid var(--ink);padding:8px 8px 8px 0}
+td{border-bottom:1px solid var(--line);padding:9px 8px 9px 0;vertical-align:top}
+td.n{white-space:nowrap;font-variant-numeric:tabular-nums}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.tools input{flex:1 1 240px;width:auto}
+.tips{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:12px}
+.tips div{background:var(--panel);border-radius:16px;padding:14px 16px;font-size:15px}.tips b{display:block;margin-bottom:4px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(18em,1fr));gap:14px}
+.card{border:1px solid var(--line);border-radius:18px;padding:18px}
+.st{display:inline-block;font-size:13px;font-weight:800;border-radius:8px;padding:2px 9px;margin:6px 0}
+.st.ok{background:#d9f2e3;color:#1e6b43}.st.no{background:#fde2dd;color:#a3271a}.st.wait{background:#fff0c4;color:#7a5600}
+.code{font:700 28px ui-monospace,Menlo,monospace;letter-spacing:.08em}
+.tok{font:13px ui-monospace,Menlo,monospace;background:var(--panel);padding:10px;border-radius:10px;overflow-wrap:anywhere}
+.hide{display:none}
+@media(max-width:900px){.grid2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.rs thead{display:none}.rs tr{display:grid;padding:8px 0;border-bottom:1px solid var(--line)}.rs td{border:0;padding:2px 0;display:grid;grid-template-columns:7em minmax(0,1fr);gap:8px}.rs td::before{content:attr(data-l);color:var(--mut);font-size:12px}}
+.qr svg{width:100%;height:100%;display:block}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><svg width="28" height="28" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13" fill="none" stroke="#1f2150" stroke-width="2" stroke-dasharray="3 3"/><circle cx="15" cy="15" r="7" fill="#ff5a36"/><circle cx="27" cy="12" r="2.6" fill="#1f2150"/></svg>Órbita</div>
+  <nav class="nav hide" id="nav"><button data-v="res" aria-current="page">Resultados</button><button data-v="con">Conexões</button><button id="sair">Sair</button></nav>
+</header>
+
+<section class="login" id="vLogin">
+  <form class="lcard" id="lform">
+    <h1 style="font-size:30px">Painel da Sol</h1>
+    <p class="small mut" style="margin:6px 0 0">Resultados, entregas e histórico das suas atividades.</p>
+    <label for="lu">Usuário</label><input id="lu" autocomplete="username" required>
+    <label for="lp">Senha</label><input id="lp" type="password" autocomplete="current-password" required>
+    <div class="err" id="lerr" role="alert"></div>
+    <button class="btn p" style="width:100%;justify-content:center">Entrar</button>
+  </form>
+</section>
+
+<section class="login hide" id="vSetup">
+  <form class="lcard" id="sform" style="max-width:440px">
+    <h1 style="font-size:30px">Boas-vindas à Sol</h1>
+    <p class="small mut" style="margin:6px 0 0">Primeiro acesso: crie a senha do painel e informe a chave do Claude. Leva 1 minuto.</p>
+    <label for="sn">Seu nome</label><input id="sn" autocomplete="name">
+    <label for="sp">Crie uma senha para o painel</label><input id="sp" type="password" autocomplete="new-password" minlength="8" required>
+    <label for="sp2">Repita a senha</label><input id="sp2" type="password" autocomplete="new-password" minlength="8" required>
+    <label for="sk">Chave do Claude (console.anthropic.com › API Keys)</label><input id="sk" type="password" placeholder="sk-ant-…" autocomplete="off" required>
+    <p class="small mut">Usuário para entrar depois: <b>admin</b>.</p>
+    <div class="err" id="serr" role="alert"></div>
+    <button class="btn p" style="width:100%;justify-content:center">Salvar e entrar</button>
+  </form>
+</section>
+
+<section class="band hide" id="vRes"><div class="wrap" id="res"></div></section>
+<section class="band hide" id="vCon"><div class="wrap" id="con"></div></section>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const br=v=>String(v).replace('.',',');
+const BASE='https://arsnelcgtsvxwkunvvoy.supabase.co/functions/v1/sol';
+let TOK='';try{TOK=localStorage.getItem('orbita_painel')||''}catch(e){}
+const setTok=t=>{TOK=t||'';try{t?localStorage.setItem('orbita_painel',t):localStorage.removeItem('orbita_painel')}catch(e){}};
+const api=async(u,o={})=>{const r=await fetch(BASE+u,{...o,headers:{'Content-Type':'application/json',...(TOK?{Authorization:'Painel '+TOK}:{})}});const j=await r.json().catch(()=>({}));if(r.status===401&&!u.startsWith('/auth')){show('login');throw new Error('login')}if(!r.ok)throw new Error(j.erro||'Erro');return j};
+let weeks=[],cur=null,q='',all=false,roD,roT;
+
+function show(v){$('#vSetup').classList.toggle('hide',v!=='setup');$('#vLogin').classList.toggle('hide',v!=='login');$('#vRes').classList.toggle('hide',v!=='res');$('#vCon').classList.toggle('hide',v!=='con');$('#nav').classList.toggle('hide',v==='login'||v==='setup');
+ document.querySelectorAll('[data-v]').forEach(b=>b.setAttribute('aria-current',b.dataset.v===v?'page':'false'));if(v==='res')loadRes();if(v==='con')loadCon()}
+
+$('#lform').addEventListener('submit',async e=>{e.preventDefault();$('#lerr').textContent='';try{const j=await api('/auth/entrar',{method:'POST',body:JSON.stringify({usuario:$('#lu').value,senha:$('#lp').value})});setTok(j.token);show('res')}catch(x){$('#lerr').textContent=x.message}});
+$('#sform').addEventListener('submit',async e=>{e.preventDefault();$('#serr').textContent='';
+ if($('#sp').value!==$('#sp2').value){$('#serr').textContent='As senhas não são iguais.';return}
+ try{const j=await api('/auth/configurar',{method:'POST',body:JSON.stringify({nome:$('#sn').value,senha:$('#sp').value,claude:$('#sk').value})});setTok(j.token);show('con')}catch(x){$('#serr').textContent=x.message}});
+$('#sair').addEventListener('click',()=>{setTok('');show('login')});
+document.querySelectorAll('[data-v]').forEach(b=>b.addEventListener('click',()=>show(b.dataset.v)));
+
+const delta=(a,b,inv,suf='')=>{if(b==null||a==null)return'';const d=+(a-b).toFixed(1);if(!d)return'<span class="mut">igual à anterior</span>';const good=inv?d<0:d>0;return`<span class="${good?'up':'down'}">${d>0?'+':''}${br(d)}${suf}</span> <span class="mut">vs. anterior</span>`};
+
+async function loadRes(){
+ weeks=await api('/api/painel/semanas');const start=cur||weeks[weeks.length-1].inicio;
+ $('#res').innerHTML='<p class="mut">Carregando a semana…</p>';
+ const m=await api('/api/painel/semana?inicio='+start);cur=m.inicio;renderRes(m);
+}
+function renderRes(m){
+ const p=m.anterior;const ev=m.evidencias.filter(e=>!q||(e.entrega+e.para+e.evidencia+e.origem).toLowerCase().includes(q.toLowerCase()));
+ const fontes=Object.entries(m.fontes);const tot=fontes.reduce((a,[,n])=>a+n,0)||1;
+ $('#res').innerHTML=`<div class="head"><div><p class="small mut" style="margin:0 0 6px">Semana de ${esc(m.rotulo)}${m.parcial?' · em andamento':''}</p>
+ <h1>${m.entregas} entregas${m.noPrazo!=null?`, ${m.noPrazo}% no prazo`:''}</h1></div>
+ <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="small mut" for="wsel">Semana</label><select id="wsel">${weeks.map(w=>`<option value="${w.inicio}" ${w.inicio===m.inicio?'selected':''}>${esc(w.rotulo)}${w.parcial?' (atual)':''}</option>`).join('')}</select></div></div>
+ <div class="kpis">
+  <div class="kpi"><b>${m.entregas}</b><span>Entregas · ${delta(m.entregas,p&&p.entregas)}</span></div>
+  <div class="kpi"><b>${m.noPrazo??'–'}${m.noPrazo!=null?'%':''}</b><span>No prazo · ${delta(m.noPrazo,p&&p.noPrazo,0,' pt')}</span></div>
+  <div class="kpi"><b>${m.pendencias}</b><span>Pendências abertas · ${delta(m.pendencias,p&&p.pendencias,1)}</span></div>
+  <div class="kpi"><b>${br(m.reunioes)} h</b><span>Em reuniões · ${delta(m.reunioes,p&&p.reunioes,1,' h')}</span></div>
+  <div class="kpi"><b>${br(m.foco)} h</b><span>De foco · ${delta(m.foco,p&&p.foco,0,' h')}</span></div>
+ </div>
+ <div class="grid2">
+  <div><h3>Entregas e novas tarefas por dia</h3><div class="legend"><span><i style="background:var(--indigo)"></i>Entregas</span><span><i style="background:var(--acc)"></i>Novas tarefas</span></div><div class="fig"><svg id="cDay" role="img" aria-label="Entregas por dia"></svg></div></div>
+  <div><h3>Entregas no prazo, últimas 8 semanas</h3><div class="legend"><span><i style="background:var(--acc)"></i>Semana escolhida</span></div><div class="fig"><svg id="cTrend" role="img" aria-label="Percentual no prazo"></svg></div></div>
+ </div>
+ <div class="grid2"><div><h3>De onde vieram as tarefas</h3>${fontes.length?fontes.sort((a,b)=>b[1]-a[1]).map(([k,n])=>`<div class="hrow"><span>${esc(k)}</span><div class="bar"><i style="width:${n/tot*100}%"></i></div><b>${Math.round(n/tot*100)}%</b></div>`).join(''):'<p class="mut">Sem tarefas novas nesta semana.</p>'}</div>
+ <div><h3>Mensagens recebidas</h3>${Object.entries(m.mensagens).map(([k,n])=>`<div class="hrow"><span>${esc(k)}</span><div class="bar"><i style="width:${Math.min(100,n/Math.max(...Object.values(m.mensagens))*100)}%;background:var(--acc)"></i></div><b>${n}</b></div>`).join('')||'<p class="mut">Nenhuma mensagem registrada.</p>'}</div></div>
+ <h2>Registro de entregas para evidências</h2>
+ <div class="tools"><input id="evq" placeholder="Buscar entrega, pessoa ou evidência" aria-label="Buscar" value="${esc(q)}"></div>
+ <div class="tscroll"><table class="rs"><thead><tr><th>Data</th><th>Entrega</th><th>Para</th><th>Origem</th><th>Evidência</th><th>Resultado</th></tr></thead><tbody>
+ ${ev.length?ev.map(e=>`<tr><td class="n" data-l="Data">${esc(e.data)}</td><td data-l="Entrega"><b>${esc(e.entrega)}</b></td><td data-l="Para">${esc(e.para)}</td><td data-l="Origem">${esc(e.origem)}</td><td data-l="Evidência">${esc(e.evidencia)}</td><td data-l="Resultado">${esc(e.resultado)}</td></tr>`).join(''):'<tr><td colspan="6" class="mut">Nenhuma entrega registrada.</td></tr>'}
+ </tbody></table></div>
+ <h2>Dicas da Sol para a próxima semana</h2>
+ <div class="tips">${m.dicas.length?m.dicas.map(d=>`<div><b>${esc(d.titulo)}</b>${esc(d.texto)}</div>`).join(''):'<p class="mut">As dicas aparecem quando houver atividade na semana.</p>'}</div>
+ <h2>Extrair dados</h2>
+ <div class="tools">${[['csv','Planilha (CSV)'],['json','JSON'],['txt','Resumo para apresentação']].map(([f,n])=>`<button class="btn" data-exp="${f}">${n}</button>`).join('')}</div>`;
+ $('#wsel').addEventListener('change',async e=>{cur=+e.target.value;$('#res').style.opacity=.5;const mm=await api('/api/painel/semana?inicio='+cur);$('#res').style.opacity=1;renderRes(mm)});
+ $('#evq').addEventListener('input',e=>{q=e.target.value;const pos=e.target.selectionStart;renderRes(m);const n=$('#evq');n.focus();n.setSelectionRange(pos,pos)});
+ document.querySelectorAll('[data-exp]').forEach(b=>b.addEventListener('click',async()=>{try{const x=await api('/api/painel/exportar?inicio='+m.inicio+'&formato='+b.dataset.exp);const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([x.corpo],{type:x.tipo}));a.download=x.nome;document.body.appendChild(a);a.click();a.remove()}catch(e){alert(e.message)}}));
+ drawDay(m);drawTrend(m);
+}
+function drawDay(m){const s=$('#cDay');const days=m.dias.slice(0,5),lab=['Seg','Ter','Qua','Qui','Sex'];
+ const draw=()=>{const W=s.clientWidth,H=s.clientHeight;if(!W)return;const L=34,R=8,T=22,B=30,iw=W-L-R,ih=H-T-B;const mx=Math.max(4,...days.map(d=>Math.max(d.entregas,d.novas)));const top=Math.ceil(mx/4)*4,y=v=>T+ih-v/top*ih,gw=iw/5,bw=Math.min(28,gw/3);let g='';
+  for(let v=0;v<=top;v+=top/4)g+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end">${v}</text>`;
+  days.forEach((d,i)=>{const cx=L+gw*i+gw/2;g+=`<rect x="${cx-bw-2}" y="${y(d.entregas)}" width="${bw}" height="${T+ih-y(d.entregas)}" fill="var(--indigo)" rx="3"/><rect x="${cx+2}" y="${y(d.novas)}" width="${bw}" height="${T+ih-y(d.novas)}" fill="var(--acc)" rx="3"/>${d.entregas?`<text x="${cx-bw/2-2}" y="${y(d.entregas)-6}" text-anchor="middle" style="fill:var(--ink);font-weight:700">${d.entregas}</text>`:''}<text x="${cx}" y="${H-8}" text-anchor="middle">${lab[i]} ${esc(d.dia)}</text>`});s.innerHTML=g};
+ if(roD)roD.disconnect();roD=new ResizeObserver(draw);roD.observe(s)}
+function drawTrend(m){const s=$('#cTrend');const pts=weeks.map(w=>w.inicio===m.inicio?{...w,noPrazo:m.noPrazo}:w);
+ const draw=()=>{const W=s.clientWidth,H=s.clientHeight;if(!W)return;const L=50,R=14,T=22,B=30,iw=W-L-R,ih=H-T-B;const vals=pts.map(p=>p.noPrazo).filter(v=>v!=null);const lo=Math.max(0,Math.floor((Math.min(...vals,60)-5)/10)*10);
+  const y=v=>T+ih-(v-lo)/(100-lo)*ih,x=i=>L+i/(pts.length-1)*iw;let g='';for(let v=lo;v<=100;v+=(100-lo)/4)g+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end">${Math.round(v)}%</text>`;
+  let d='';pts.forEach((p,i)=>{if(p.noPrazo==null)return;d+=(d?'L':'M')+x(i)+' '+y(p.noPrazo)});g+=`<path d="${d}" stroke="var(--indigo)" stroke-width="2.5" fill="none"/>`;
+  pts.forEach((p,i)=>{const sel=p.inicio===m.inicio;if(p.noPrazo!=null){g+=`<circle cx="${x(i)}" cy="${y(p.noPrazo)}" r="${sel?7:4}" fill="${sel?'var(--acc)':'var(--indigo)'}" stroke="var(--bg)" stroke-width="2"/>`;if(sel)g+=`<text x="${Math.min(Math.max(x(i),L+20),W-R-20)}" y="${y(p.noPrazo)-14}" text-anchor="middle" style="fill:var(--ink);font-weight:800">${p.noPrazo}%</text>`}
+   if(W>=420||i%2===0)g+=`<text x="${x(i)}" y="${H-8}" text-anchor="middle">${esc(p.rotulo.slice(0,5))}</text>`});s.innerHTML=g};
+ if(roT)roT.disconnect();roT=new ResizeObserver(draw);roT.observe(s)}
+
+async function loadCon(){
+ const c=await api('/api/painel/conexoes');const st=(ok,txt,cls)=>`<span class="st ${cls||(ok?'ok':'no')}">${esc(txt)}</span>`;
+ const ms=c.microsoft;
+ const qr=t=>{try{const q=qrcode(0,'M');q.addData(t);q.make();return q.createSvgTag({cellSize:5,margin:2,scalable:true})}catch(e){return ''}};
+ $('#con').innerHTML=`<h1>Conexões</h1><p class="mut" style="margin:8px 0 20px">Última leitura: ${c.ultimaLeitura?new Date(c.ultimaLeitura).toLocaleString('pt-BR'):'ainda não'} · Gestão ${c.gestao?'ativa':'em modo folga'}</p>
+ <div class="cards">
+  <div class="card"><h3>Outlook e Teams</h3>${!c.msClientId?st(0,'Falta o ID do app','wait')+`<p class="small">Cole o ID do app Microsoft (passo 3 do guia):</p><div class="tools"><input id="msId" placeholder="00000000-0000-0000-0000-000000000000" aria-label="ID do app Microsoft"><button class="btn p" id="msSave">Salvar</button></div>`:ms.status==='conectado'?st(1,'Conectado')+`<p class="small">${esc(ms.conta)}</p>`:ms.status==='aguardando'?st(0,'Aguardando você','wait')+`<p class="small">Abra <a href="${esc(ms.link)}" target="_blank" rel="noopener">${esc(ms.link)}</a>, digite o código e entre com sua conta da empresa:</p><p class="code">${esc(ms.codigo)}</p><button class="btn" id="msRef">Já entrei, atualizar</button>`:st(0,ms.status==='erro'?'Erro':'Desconectado')+(ms.erro?`<p class="small">${esc(ms.erro)}</p>`:'')+`<p><button class="btn p" id="msGo">Conectar com minha conta</button></p>`}</div>
+  <div class="card"><h3>WhatsApp</h3>${st(c.celular.whatsapp>0,c.celular.whatsapp?`${c.celular.whatsapp} mensagens nas últimas 24 h`:'Aguardando mensagens',c.celular.whatsapp?'ok':'wait')}
+   <p class="small">A Sol lê o WhatsApp pelas notificações do seu celular, sem conectar aparelho e sem risco de bloqueio.</p>
+   <p class="small">No app Sol: <b>Ajustes › Ler WhatsApp</b> e permita o acesso às notificações. Mensagens que você abre antes de chegar a notificação não são lidas.</p></div>
+  <div class="card"><h3>Celular</h3>${st(c.celular.conectado,c.celular.conectado?'App conectado':'App ainda não conectado',c.celular.conectado?'ok':'wait')}
+   ${c.apk?`<p class="small">1. Instale o app: <a href="${esc(c.apk)}">baixar Sol.apk</a></p>`:''}
+   <p class="small">${c.apk?'2. ':''}No app, toque em <b>Escanear QR do painel</b> e aponte para este código:</p>
+   <div class="qr" role="img" aria-label="QR Code de pareamento do celular" style="width:220px;height:220px;background:#fff;padding:6px;border-radius:12px">${qr(c.pareamento.link)}</div>
+   <details><summary class="small">Configurar sem QR Code</summary><p class="small">Endereço: <span class="tok">${esc(c.pareamento.servidor)}</span></p><p class="small">Token: <span class="tok">${esc(c.pareamento.token)}</span></p></details></div>
+  <div class="card"><h3>Inteligência e voz</h3>${st(c.ia,c.ia?'Claude ativo':'Sem chave do Claude')}${c.ia?'':'<div class="tools"><input id="ck" type="password" placeholder="sk-ant-…" aria-label="Chave do Claude"><button class="btn p" id="ckSave">Salvar</button></div>'} ${st(c.voz,c.voz?'Voz neural ativa':'Voz do Android','wait')}
+   <p><button class="btn p" id="lerAgora">Ler tudo agora</button></p><p class="small mut" id="logTxt">${c.log?esc(`Última: ${c.log.novas??0} ${c.log.novas===1?'tarefa nova':'tarefas novas'}${c.log.microsoft?`, ${c.log.microsoft.emails} emails, ${c.log.microsoft.chats} chats`:''}${c.log.microsoftErro?` · erro Microsoft: ${c.log.microsoftErro}`:''}${c.log.triagemErro?` · erro IA: ${c.log.triagemErro}`:''}`):''}</p></div>
+ </div>`;
+ const b=(id,f)=>{const n=$('#'+id);if(n)n.addEventListener('click',f)};
+ b('msGo',async()=>{$('#msGo').textContent='Gerando código…';try{await api('/api/painel/microsoft/conectar',{method:'POST'})}catch(e){alert(e.message)}loadCon()});
+ b('msRef',loadCon);
+ b('ckSave',async()=>{try{await api('/api/painel/claude',{method:'POST',body:JSON.stringify({chave:$('#ck').value})});loadCon()}catch(e){alert(e.message)}});
+
+ b('msSave',async()=>{try{await api('/api/painel/microsoft/id',{method:'POST',body:JSON.stringify({id:$('#msId').value})});loadCon()}catch(e){alert(e.message)}});
+ b('lerAgora',async()=>{$('#lerAgora').textContent='Lendo…';try{await api('/api/painel/ler-agora',{method:'POST'})}catch(e){}loadCon()});
+}
+
+setInterval(()=>{if(!$('#vCon').classList.contains('hide')&&document.querySelector('#msRef'))loadCon()},5000);
+api('/api/painel/sessao').then(s=>show(s.configurar?'setup':s.logado?'res':'login')).catch(()=>show('login'));
+}
+</script>
+</body>
+</html>
