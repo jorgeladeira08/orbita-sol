@@ -1,0 +1,107 @@
+package com.orbita.sol
+
+import android.app.Notification
+import android.content.Context
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+
+/**
+ * Lê as mensagens do WhatsApp que chegam nas notificações do celular e manda para a Sol.
+ * Não conecta nenhum aparelho ao WhatsApp, então não há risco de bloqueio do número.
+ */
+class WhatsAppListener : NotificationListenerService() {
+    companion object {
+        private val PKGS = setOf("com.whatsapp", "com.whatsapp.w4b")
+        private val IGNORAR = Regex("""^(\d+ (novas )?mensage(m|ns)( novas)?( de \d+ conversas)?|\d+ new messages?.*|Verificando novas mensagens|Checking for new messages|Chamada de voz.*|Chamada de vídeo.*|Ligação perdida.*|Missed (voice|video) call.*)$""", RegexOption.IGNORE_CASE)
+
+        fun ativo(c: Context): Boolean =
+            Settings.Secure.getString(c.contentResolver, "enabled_notification_listeners")?.contains(c.packageName) == true
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName !in PKGS || !Prefs.configured(this)) return
+        val n = sbn.notification
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val novas = JSONArray()
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+        if (style != null && style.messages.isNotEmpty()) {
+            val grupo = if (style.isGroupConversation) style.conversationTitle?.toString() else null
+            for (m in style.messages) {
+                val de = m.person?.name?.toString() ?: continue // sem remetente = mensagem sua
+                add(novas, de, m.text?.toString(), m.timestamp, grupo)
+            }
+        } else {
+            val ex = n.extras
+            val titulo = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
+            val texto = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString()
+            add(novas, titulo, texto, sbn.postTime, null)
+        }
+        if (novas.length() > 0) { Fila.add(this, novas); Fila.enviar(this) }
+    }
+
+    private fun add(out: JSONArray, de: String, texto: String?, quando: Long, grupo: String?) {
+        val t = texto?.trim().orEmpty()
+        if (t.isEmpty() || IGNORAR.matches(t) || IGNORAR.matches(de)) return
+        val id = sha("$de|$grupo|$t|$quando")
+        if (!Fila.nova(this, id)) return
+        out.put(JSONObject().put("id", id).put("de", de).put("texto", t).put("quando", quando).apply { if (grupo != null) put("conversa", grupo) })
+    }
+
+    private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }.take(40)
+}
+
+/** Fila local: guarda as mensagens até o servidor confirmar (funciona sem internet). */
+object Fila {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Mutex()
+    private fun sp(c: Context) = c.getSharedPreferences("sol_wa", Context.MODE_PRIVATE)
+
+    @Synchronized fun nova(c: Context, id: String): Boolean {
+        val vistos = sp(c).getString("vistos", "")!!.split(',').filter { it.isNotEmpty() }
+        if (id in vistos) return false
+        sp(c).edit().putString("vistos", (vistos + id).takeLast(400).joinToString(",")).apply()
+        return true
+    }
+
+    @Synchronized fun add(c: Context, novas: JSONArray) {
+        val fila = JSONArray(sp(c).getString("fila", "[]"))
+        for (i in 0 until novas.length()) fila.put(novas.get(i))
+        val start = maxOf(0, fila.length() - 300)
+        val corte = JSONArray(); for (i in start until fila.length()) corte.put(fila.get(i))
+        sp(c).edit().putString("fila", corte.toString()).apply()
+    }
+
+    @Synchronized private fun tirar(c: Context, n: Int) {
+        val fila = JSONArray(sp(c).getString("fila", "[]"))
+        val resto = JSONArray(); for (i in n until fila.length()) resto.put(fila.get(i))
+        sp(c).edit().putString("fila", resto.toString()).apply()
+    }
+
+    fun enviar(c: Context) {
+        val ctx = c.applicationContext
+        scope.launch {
+            if (!lock.tryLock()) return@launch
+            try {
+                while (true) {
+                    val fila = JSONArray(sp(ctx).getString("fila", "[]"))
+                    if (fila.length() == 0 || !Prefs.configured(ctx)) break
+                    val lote = JSONArray(); for (i in 0 until minOf(50, fila.length())) lote.put(fila.get(i))
+                    runCatching { Api(ctx).post("/api/app/whatsapp", JSONObject().put("mensagens", lote)) }.getOrElse { return@launch }
+                    tirar(ctx, lote.length())
+                }
+            } finally { lock.unlock() }
+        }
+    }
+
+    fun pendentes(c: Context) = JSONArray(sp(c).getString("fila", "[]")).length()
+}

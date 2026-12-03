@@ -63,6 +63,17 @@
                 android:value="Assistente pessoal: recebe alertas do servidor próprio do usuário e escuta a frase de chamada" />
         </service>
 
+        <!-- Lê o WhatsApp pelas notificações (o usuário libera em Ajustes) -->
+        <service
+            android:name=".WhatsAppListener"
+            android:exported="true"
+            android:label="Sol: ler WhatsApp"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".BootReceiver"
             android:exported="true">

@@ -168,7 +168,8 @@ class SolService : Service(), SolVoice.Listener {
             if (!Prefs.configured(this)) { delay(30_000); continue }
             try {
                 val last = Prefs.lastAviso(this)
-                val r = JSONObject(Api(this).get("/api/app/avisos?desde=$last&esperar=50"))
+                Fila.enviar(this)
+                val r = JSONObject(Api(this).get("/api/app/avisos?desde=$last&esperar=25"))
                 val avisos = r.optJSONArray("avisos")
                 if (avisos != null) for (i in 0 until avisos.length()) {
                     val a = avisos.getJSONObject(i)

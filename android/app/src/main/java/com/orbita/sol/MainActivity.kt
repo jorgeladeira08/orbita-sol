@@ -522,6 +522,22 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                     fontSize = 13.sp, color = Mut)
             }
 
+            item { Secao("Ler WhatsApp") }
+            item {
+                val ativo = WhatsAppListener.ativo(ctx)
+                Text(if (ativo) "Ligado: leio as mensagens que chegam nas notificações do WhatsApp." else "Desligado. Toque abaixo e ative \"Sol\" na lista de acesso às notificações.",
+                    fontSize = 14.sp, color = if (ativo) Ok else Ink)
+            }
+            item {
+                OutlinedButton(onClick = {
+                    runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                }) { Text("Permitir leitura das notificações") }
+            }
+            item {
+                Text("Se o Android disser que é uma \"configuração restrita\": abra Configurações › Apps › Sol, toque nos três pontinhos (⋮) › Permitir configurações restritas, e volte aqui. Não conecto aparelho ao WhatsApp, então não há risco de bloqueio. Mensagens que você lê antes da notificação aparecer, ou conversas silenciadas, não chegam até mim.",
+                    fontSize = 13.sp, color = Mut)
+            }
+
             item { Secao("Alertas") }
             item { OutlinedButton(onClick = { openFullScreenSettings() }) { Text("Permitir alerta em tela cheia") } }
             item { OutlinedButton(onClick = { askBattery() }) { Text("Não economizar bateria com a Sol") } }
