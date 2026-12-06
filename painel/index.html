@@ -194,7 +194,7 @@ async function loadCon(){
    <details><summary class="small">Configurar sem QR Code</summary><p class="small">Endereço: <span class="tok">${esc(c.pareamento.servidor)}</span></p><p class="small">Token: <span class="tok">${esc(c.pareamento.token)}</span></p></details></div>
   <div class="card"><h3>Inteligência e voz</h3>${st(c.ia,c.ia?('IA ativa: '+String(c.ia).replace('groq','Groq').replace('gemini','Gemini').replace('claude','Claude (pago)')):'Sem chave da IA')}${c.ia?'':'<p class="small">Crie grátis em <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq</a> e/ou <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Gemini</a> e cole aqui (as duas, separadas por espaço):</p><div class="tools"><input id="ck" type="password" placeholder="gsk_…  AIza…" aria-label="Chaves da IA"><button class="btn p" id="ckSave">Salvar</button></div>'} ${st(c.voz,c.voz?'Voz neural ativa':'Voz do Android','wait')}
    <p><button class="btn p" id="lerAgora">Ler tudo agora</button></p><p class="small mut" id="logTxt">${c.log?esc(`Última: ${c.log.novas??0} ${c.log.novas===1?'tarefa nova':'tarefas novas'}${c.log.microsoft?`, ${c.log.microsoft.emails} emails, ${c.log.microsoft.chats} chats`:''}${c.log.microsoftErro?` · erro Microsoft: ${c.log.microsoftErro}`:''}${c.log.limite?' · limite gratuito da IA: o resto entra no próximo ciclo':c.log.triagemErro?` · erro IA: ${c.log.triagemErro}`:''}`):''}</p></div>
- </div>`;
+ </div><div id="mem" style="margin-top:28px"></div>`;
  const b=(id,f)=>{const n=$('#'+id);if(n)n.addEventListener('click',f)};
  b('msGo',async()=>{$('#msGo').textContent='Gerando código…';try{await api('/api/painel/microsoft/conectar',{method:'POST'})}catch(e){alert(e.message)}loadCon()});
  b('msRef',loadCon);
@@ -202,9 +202,25 @@ async function loadCon(){
 
  b('msSave',async()=>{try{await api('/api/painel/microsoft/id',{method:'POST',body:JSON.stringify({id:$('#msId').value})});loadCon()}catch(e){alert(e.message)}});
  b('lerAgora',async()=>{$('#lerAgora').textContent='Lendo…';try{await api('/api/painel/ler-agora',{method:'POST'})}catch(e){}loadCon()});
+ loadMem();
 }
 
 setInterval(()=>{if(!$('#vCon').classList.contains('hide')&&document.querySelector('#msRef'))loadCon()},5000);
+const TIPOS={perfil:'Sobre você',pessoa:'Pessoas',rotina:'Rotina',relevancia:'Importante',irrelevante:'Pode ignorar',preferencia:'Preferências'};
+async function loadMem(){
+ const box=$('#mem');if(!box)return;
+ let m;try{m=await api('/api/painel/memoria')}catch(e){box.innerHTML='';return}
+ const grupos={};m.itens.forEach(i=>{(grupos[i.tipo]=grupos[i.tipo]||[]).push(i)});
+ box.innerHTML=`<h2>O que a Sol aprendeu sobre você</h2>
+ <p class="mut small" style="margin:6px 0 14px">Ela aprende sozinha com o que você conclui, adia, ignora e responde, e revisa tudo todo dia às 19h30${m.aprendidoEm?` (última revisão: ${new Date(m.aprendidoEm).toLocaleString('pt-BR')})`:''}. O que você ensina tem prioridade e ela nunca apaga.</p>
+ ${m.rotina?`<div class="card" style="margin-bottom:14px"><h3>Sua rotina, do jeito que ela entendeu</h3><p>${esc(m.rotina)}</p></div>`:''}
+ <div class="cards">${Object.keys(TIPOS).filter(t=>grupos[t]).map(t=>`<div class="card"><h3>${TIPOS[t]}</h3>${grupos[t].map(i=>`<div class="hrow" style="grid-template-columns:1fr auto;align-items:start"><span>${esc(i.texto)} <span class="mut small">· ${i.fonte==='voce'?'você ensinou':'aprendido'}</span></span><button class="btn" data-esq="${i.id}" aria-label="Esquecer">Esquecer</button></div>`).join('')}</div>`).join('')}</div>
+ <h3 style="margin-top:18px">Ensinar algo à Sol</h3>
+ <div class="tools"><select id="memTipo">${Object.entries(TIPOS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select><input id="memTxt" placeholder="Ex.: O Carlos Souza é meu gerente; o grupo Futebol de quinta pode ignorar" style="flex:1;min-width:260px"><button class="btn p" id="memAdd">Ensinar</button><button class="btn" id="memRev">Revisar agora</button></div>`;
+ box.querySelectorAll('[data-esq]').forEach(b=>b.addEventListener('click',async()=>{await api('/api/painel/memoria/remover',{method:'POST',body:JSON.stringify({id:+b.dataset.esq})});loadMem()}));
+ $('#memAdd').addEventListener('click',async()=>{const t=$('#memTxt').value.trim();if(!t)return;await api('/api/painel/memoria/ensinar',{method:'POST',body:JSON.stringify({texto:t,tipo:$('#memTipo').value})});loadMem()});
+ $('#memRev').addEventListener('click',async()=>{$('#memRev').textContent='Revisando…';try{await api('/api/painel/aprender',{method:'POST'})}catch(e){alert(e.message)}loadMem()});
+}
 api('/api/painel/sessao').then(s=>show(s.configurar?'setup':s.logado?'res':'login')).catch(()=>show('login'));
 }
 </script>

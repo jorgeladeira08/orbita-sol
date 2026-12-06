@@ -66,6 +66,7 @@ Pronto. A partir daqui a Sol trabalha sozinha a cada 10 minutos.
 - **Como o JARVIS**: diga "Me escuta, Sol", espere o bip e fale. Ela responde e continua ouvindo até você dizer "obrigado" ou ficar quieto. Funciona com a tela bloqueada.
 - **Só a sua voz**: em app › Ajustes › *Cadastrar minha voz*, diga a frase 5 vezes. A partir daí ela só acorda com você (a impressão de voz fica no celular).
 - **Recados falados**: com fone ou no carro, ela conta as novidades importantes e as mensagens individuais do WhatsApp em voz alta, e você responde na hora ("responde que chego em 10 minutos").
+- **Aprende com você**: parte do seu papel de coordenador da Base Parelheiros (Enel SP), com atenção redobrada a tudo da base. Ela observa o que você conclui, adia, ignora e responde, e revisa a sua rotina todo dia às 19h30. Ensine pela voz ("lembra que o Carlos é meu gerente", "esse grupo pode ignorar") ou no painel › Conexões › *O que a Sol aprendeu*.
 - **Voz**: neural e feminina (Gemini, grátis), com tom que muda conforme a importância. Escolha entre 8 vozes em Ajustes. Se o limite grátis do dia acabar, ela usa a voz do Android.
 
 - **"Me escuta, Sol…"**: "como está meu dia?", "o que a Marina pediu?", "pesquisa o horário do voo LA3040", "cria uma tarefa de ligar pro contador até sexta", "terminei a proposta", "deixa o relatório para amanhã", "estou sobrecarregado", "fecha o dia".

@@ -365,6 +365,85 @@ async function pullMicrosoft(since: number) {
   return out;
 }
 
+/* ================= memória: a Sol aprende a sua rotina ================= */
+// Começa com o que você ensinou (seu papel na Base Parelheiros) e cresce com o que ela observa:
+// o que você conclui, adia, ignora, responde e transforma em tarefa. Revisão diária às 19h30.
+async function memoriaTexto(limite = 45) {
+  const r = await sql`select id,tipo,texto,fonte from sol.memoria where ativo order by peso desc, atualizado desc limit ${limite}`;
+  return r.length ? r.map((m: any) => `- [${m.id}] (${m.tipo}${m.fonte === "voce" ? ", ensinado por ele" : ""}) ${m.texto}`).join("\n") : "- (nada ainda)";
+}
+async function lembrar(texto: string, tipo = "preferencia", fonte = "voce") {
+  const t = String(texto || "").trim().slice(0, 300);
+  if (!t) return { erro: "nada para lembrar" };
+  const tp = ["perfil", "pessoa", "rotina", "relevancia", "irrelevante", "preferencia"].includes(tipo) ? tipo : "preferencia";
+  const [m] = await sql`insert into sol.memoria(tipo,texto,fonte,peso,criado,atualizado) values(${tp}, ${t}, ${fonte}, ${fonte === "voce" ? 6 : 2}, ${Date.now()}, ${Date.now()}) returning id`;
+  return { ok: true, id: m.id };
+}
+async function esquecer(sobre: string) {
+  const w = String(sobre || "").split(/\s+/).filter((x) => x.length > 2).slice(0, 4).map((x) => `%${x}%`);
+  if (!w.length) return { erro: "sobre o quê?" };
+  const r = await sql`update sol.memoria set ativo=false, atualizado=${Date.now()} where ativo and texto ilike all(${sql.array(w)}) returning texto`;
+  return r.length ? { ok: true, esquecidos: r.map((x: any) => x.texto) } : { resultado: "não achei nada parecido na memória" };
+}
+
+const APRENDER = `Você é a memória da Sol, assistente pessoal. Seu trabalho é aprender a rotina do usuário e o que é relevante ou não para ele, a partir do que aconteceu nas últimas horas.
+Regras:
+- Fatos "ensinado por ele" são verdade: não remova nem contradiga; só reforce.
+- Aprenda padrões concretos e úteis para priorizar mensagens: quem é quem (chefe, equipe, fornecedor), assuntos que ele sempre resolve rápido (importantes), assuntos que ele adia ou ignora (menos importantes), grupos e remetentes irrelevantes, horários e hábitos da rotina (reuniões fixas, horário de chegada, dias de pico).
+- Ele é coordenador da Base Parelheiros da Enel SP: dê peso especial ao que envolve a base.
+- Seja conservador: só adicione um padrão com evidência (aconteceu mais de uma vez, ou ficou muito claro). Frases curtas e objetivas, em português.
+- Remova o que ficou claramente errado ou desatualizado (só os aprendidos). Mantenha no máximo 60 itens ativos.
+- Em "rotina", escreva um resumo de até 3 frases de como é o dia dele.`;
+const ATUALIZAR = {
+  name: "atualizar_memoria", description: "Atualiza a memória da Sol sobre o usuário.",
+  input_schema: {
+    type: "object", required: ["adicionar", "reforcar", "remover", "rotina"],
+    properties: {
+      adicionar: { type: "array", items: { type: "object", required: ["tipo", "texto"], properties: { tipo: { type: "string", enum: ["pessoa", "rotina", "relevancia", "irrelevante", "preferencia"] }, texto: { type: "string" } } } },
+      reforcar: { type: "array", items: { type: "integer" } },
+      remover: { type: "array", items: { type: "integer" } },
+      rotina: { type: "string" },
+    },
+  },
+};
+async function aprender() {
+  const desde = Date.now() - 36 * HOUR;
+  const tarefas = (await sql`select id,title,sender,source,importance,status,deferred,created_at,done_at,reason from sol.tasks where created_at>${desde} or done_at>${desde} order by id desc limit 60`)
+    .map((t: any) => `${SRC[t.source] || t.source} | de ${t.sender || "?"} | ${t.title} | imp ${t.importance} | ${t.status === "feita" ? `feita em ${Math.round((t.done_at - t.created_at) / 60000)} min` : t.deferred ? "adiada por ele" : "ainda aberta"}${t.source === "sol" ? " | criada por ele" : ""}`);
+  const avisos = (await sql`select title,sender,source,importance from sol.notices where created_at>${desde} order by id desc limit 30`).map((n: any) => `${SRC[n.source]} | ${n.sender} | ${n.title} | ${n.importance}`);
+  const remet = (await sql`select source, sender, subject, count(*) n from sol.items where received_at>${desde} group by 1,2,3 order by n desc limit 25`).map((r: any) => `${SRC[r.source]} | ${r.sender} | ${r.subject} | ${r.n} msgs`);
+  const falas = (await sql`select text from sol.chat where role='eu' and at>${desde} order by id desc limit 30`).map((c: any) => c.text);
+  if (!tarefas.length && !avisos.length && !remet.length && !falas.length) return { ok: true, nada: true };
+  const content = `Agora: ${isoLocal()} (${weekday(Date.now())}).
+Memória atual:
+${await memoriaTexto(60)}
+
+Tarefas (o que ele fez com cada uma):
+${tarefas.join("\n") || "-"}
+
+Avisos sem ação:
+${avisos.join("\n") || "-"}
+
+Quem mais mandou mensagem (origem | remetente | conversa/assunto | quantidade):
+${remet.join("\n") || "-"}
+
+O que ele falou para a Sol:
+${falas.map((f) => `- ${f}`).join("\n") || "-"}`;
+  const res = await llm("dicas", APRENDER, [{ role: "user", text: content }], [ATUALIZAR], "atualizar_memoria", 1800);
+  const u = res.calls.find((c) => c.name === "atualizar_memoria")?.input;
+  if (!u) return { ok: false };
+  const agora = Date.now();
+  for (const a of (u.adicionar || []).slice(0, 10)) if (a?.texto) await lembrar(a.texto, a.tipo, "aprendido");
+  const ids = (x: any) => (Array.isArray(x) ? x.map(Number).filter(Boolean) : []);
+  if (ids(u.reforcar).length) await sql`update sol.memoria set peso=least(peso+1, 20), atualizado=${agora} where id in ${sql(ids(u.reforcar))}`;
+  if (ids(u.remover).length) await sql`update sol.memoria set ativo=false, atualizado=${agora} where fonte<>'voce' and id in ${sql(ids(u.remover))}`;
+  if (u.rotina) await setS("rotina", String(u.rotina).slice(0, 600));
+  // mantém a memória enxuta: desativa os aprendidos mais fracos além de 60
+  await sql`update sol.memoria set ativo=false where id in (select id from sol.memoria where ativo and fonte<>'voce' order by peso desc, atualizado desc offset 60)`;
+  await setS("aprendido_em_ms", agora);
+  return { ok: true, adicionados: (u.adicionar || []).length, reforcados: ids(u.reforcar).length, removidos: ids(u.remover).length };
+}
+
 /* ================= triagem: mensagens -> tarefas, avisos, temas ================= */
 const TRIAGEM = (nome: string) => `Você é o motor de triagem da Sol, assistente pessoal de ${nome || "um profissional"}. Você recebe mensagens novas do Outlook, Teams e WhatsApp e NÃO pode deixar nada passar.
 Para cada mensagem identifique pedidos, compromissos e prazos, e também temas citados de passagem (por exemplo, um assunto no fim de um email ou no meio de uma conversa) que exijam ação ou decisão do usuário.
@@ -409,6 +488,7 @@ function limpar(t: string) {
 async function processNew() {
   const created: any[] = [];
   const nome = await userName();
+  const mem = await memoriaTexto();
   for (let lote = 0; lote < 4; lote++) {
     const fila = await sql`select * from sol.items where processed=false order by received_at limit 40`;
     if (!fila.length) break;
@@ -420,7 +500,7 @@ async function processNew() {
     girar++;
     let call: Call | undefined;
     for (let t = 0; t < 2 && !call; t++) { // se um modelo errar o formato, tenta outro
-      const res = await llm("triagem", TRIAGEM(nome), [{ role: "user", text: content }], [REGISTRAR], "registrar", 2500);
+      const res = await llm("triagem", TRIAGEM(nome) + `\n\nO que você já sabe sobre o usuário (use para decidir a importância, o que é da rotina e o que ignorar):\n${mem}\nRotina: ${(await getS<string>("rotina", "")) || "ainda aprendendo"}`, [{ role: "user", text: content }], [REGISTRAR], "registrar", 2500);
       call = res.calls.find((c) => c.name === "registrar" && Array.isArray(c.input?.itens));
       girar++;
     }
@@ -533,6 +613,9 @@ const TOOLS = [
   { name: "adiar_tarefa", description: "Adia uma tarefa por decisão do usuário.", input_schema: { type: "object", properties: { id: { type: "integer" }, para: { type: "string", description: "uma_hora, amanha, segunda ou data ISO 8601" } }, required: ["id", "para"] } },
   { name: "fechar_dia", description: "Lista o que tinha prazo até hoje e continua aberto.", input_schema: { type: "object", properties: {} } },
   { name: "gestao", description: "Pausa (modo folga) ou retoma a leitura automática.", input_schema: { type: "object", properties: { ativa: { type: "boolean" } }, required: ["ativa"] } },
+  { name: "lembrar", description: "Guarda na memória algo que o usuário ensinou: quem é quem, o que é importante ou não, hábitos, preferências.", input_schema: { type: "object", properties: { texto: { type: "string" }, tipo: { type: "string", enum: ["pessoa", "rotina", "relevancia", "irrelevante", "preferencia", "perfil"] } }, required: ["texto", "tipo"] } },
+  { name: "esquecer", description: "Apaga da memória algo que o usuário pediu para esquecer.", input_schema: { type: "object", properties: { sobre: { type: "string" } }, required: ["sobre"] } },
+  { name: "o_que_sei", description: "Lista o que a Sol já sabe e aprendeu sobre o usuário e a rotina dele.", input_schema: { type: "object", properties: {} } },
   { name: "mensagens_recentes", description: "Lista as mensagens que chegaram recentemente (Outlook, Teams e WhatsApp), mais novas primeiro.", input_schema: { type: "object", properties: { horas: { type: "integer", description: "Quantas horas para trás (padrão 3)" }, origem: { type: "string", enum: ["todas", "outlook", "teams", "whatsapp"] } } } },
   { name: "responder_whatsapp", description: "Envia uma resposta no WhatsApp para um contato ou grupo que mandou mensagem recentemente. Só use depois de o usuário confirmar o texto.", input_schema: { type: "object", properties: { contato: { type: "string", description: "Nome do contato ou do grupo, como aparece na mensagem" }, texto: { type: "string" } }, required: ["contato", "texto"] } },
   { name: "pesquisar_web", description: "Pesquisa na internet informação atual: notícias, preços, horários, endereços, fatos que você não sabe com certeza.", input_schema: { type: "object", properties: { pergunta: { type: "string" } }, required: ["pergunta"] } },
@@ -552,6 +635,9 @@ const EXEC: Record<string, (i: any) => Promise<unknown>> = {
   concluir_tarefa: ({ id }) => acoes.concluir(id),
   adiar_tarefa: ({ id, para }) => acoes.adiar(id, para),
   fechar_dia: async () => ({ abertos: await acoes.abertosHoje() }),
+  lembrar: ({ texto, tipo }) => lembrar(texto, tipo, "voce"),
+  esquecer: ({ sobre }) => esquecer(sobre),
+  o_que_sei: async () => ({ memoria: await memoriaTexto(60), rotina: (await getS("rotina", "")) || "ainda aprendendo" }),
   mensagens_recentes: async ({ horas, origem }) => {
     const desde = Date.now() - Math.min(48, Math.max(1, Number(horas) || 3)) * HOUR;
     const o = ["outlook", "teams", "whatsapp"].includes(origem) ? origem : null;
@@ -579,7 +665,8 @@ async function converse(texto: string) {
   if (msgs.length && msgs[msgs.length - 1].role === "user") msgs.pop();
   msgs.push({ role: "user", content: texto });
   await sql`insert into sol.chat(role,text,at) values('eu', ${texto}, ${Date.now()})`;
-  const system = SOL(await userName());
+  const system = SOL(await userName()) + `\n\nO que você sabe sobre ele (memória; use naturalmente, sem recitar):\n${await memoriaTexto()}\nRotina: ${(await getS<string>("rotina", "")) || "ainda aprendendo"}
+Quando ele te ensinar algo sobre ele, a rotina, pessoas ou o que é ou não importante, use a ferramenta lembrar. Quando ele pedir para esquecer, use esquecer. Quando ele corrigir uma prioridade que você deu, lembre a correção.`
   const turns: Turn[] = msgs.map((m) => ({ role: m.role, text: m.content }));
   let res: any = null; const fontes: string[] = [];
   for (let i = 0; i < 6; i++) {
@@ -716,6 +803,7 @@ async function tick() {
       }
     }
   }
+  if (now >= atTime(today, "19:30") && (await getS("aprendido_em")) !== key) { await setS("aprendido_em", key); try { await aprender(); } catch (e) { console.error("aprender", e); } }
   if (dow === 5 && now >= atTime(today, "18:00") && (await getS("dicas_em")) !== key) { await setS("dicas_em", key); try { await weekWithTips(startOfWeek()); } catch { /* sem chave */ } }
 }
 
@@ -944,6 +1032,14 @@ on("POST", "/api/painel/claude", "painel", async ({ body }) => {
   const k = String(body.chave || "").trim(); validKeys(k);
   await setS("cfg_claude", k); return { ok: true };
 });
+on("GET", "/api/painel/memoria", "painel", async () => ({
+  itens: (await sql`select id,tipo,texto,fonte,peso,atualizado from sol.memoria where ativo order by fonte='voce' desc, peso desc, atualizado desc limit 80`)
+    .map((m: any) => ({ id: m.id, tipo: m.tipo, texto: m.texto, fonte: m.fonte, peso: m.peso, quando: ddmm(m.atualizado) })),
+  rotina: (await getS("rotina", "")) || "", aprendidoEm: await getS("aprendido_em_ms", 0),
+}));
+on("POST", "/api/painel/memoria/remover", "painel", async ({ body }) => { await sql`update sol.memoria set ativo=false, atualizado=${Date.now()} where id=${Number(body.id)}`; return { ok: true }; });
+on("POST", "/api/painel/memoria/ensinar", "painel", async ({ body }) => lembrar(String(body.texto || ""), String(body.tipo || "preferencia"), "voce"));
+on("POST", "/api/painel/aprender", "painel", () => aprender());
 on("POST", "/api/painel/voz", "painel", async ({ body }) => {
   await setS("cfg_azure", body.key ? { key: String(body.key).trim(), region: String(body.region || "eastus").trim(), voz: "pt-BR-ThalitaNeural" } : null); return { ok: true };
 });
