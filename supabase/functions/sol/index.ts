@@ -97,11 +97,11 @@ const MODELOS: Record<"groq" | "gemini", Record<string, string[]>> = {
     dicas: ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"],
     busca: ["groq/compound-mini", "groq/compound"],
   },
-  gemini: {
-    triagem: ["gemini-flash-lite-latest", "gemini-flash-latest"],
-    conversa: ["gemini-flash-latest", "gemini-flash-lite-latest"],
-    dicas: ["gemini-flash-lite-latest", "gemini-flash-latest"],
-    busca: ["gemini-flash-latest", "gemini-flash-lite-latest"],
+  gemini: { // os "lite" respondem em segundos; os nomes "latest" ficam de reserva quando o Google trocar versões
+    triagem: ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+    conversa: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"],
+    dicas: ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+    busca: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"],
   },
 };
 const URLS = { groq: "https://api.groq.com/openai/v1/chat/completions", gemini: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" };
@@ -140,10 +140,13 @@ async function oaiCall(p: "groq" | "gemini", models: string[], body: Record<stri
     const extra: Record<string, unknown> = p === "groq" && model.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : p === "gemini" ? { reasoning_effort: "low" } : {};
     for (const tentativa of [extra, {}]) {
       if (tentativa !== extra && !Object.keys(extra).length) break;
-      const r = await fetch(URLS[p], {
-        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model, ...body, ...tentativa }),
-      });
+      let r: Response;
+      try {
+        r = await fetch(URLS[p], {
+          method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+          body: JSON.stringify({ model, ...body, ...tentativa }), signal: AbortSignal.timeout(20000),
+        });
+      } catch { ultimo = `${p} ${model}: sem resposta em 20s`; break; } // modelo lento/sobrecarregado: próximo
       const j0 = await r.json().catch(() => ({}));
       const j = Array.isArray(j0) ? j0[0] : j0;
       if (r.ok) return j;
@@ -161,6 +164,7 @@ function paraOpenAI(system: string, turns: Turn[]) {
   for (const t of turns) {
     if (t.role === "user") messages.push({ role: "user", content: t.text || "" });
     else if (t.role === "tool") messages.push({ role: "tool", tool_call_id: t.id, content: t.text || "" });
+    else if (t.raw && typeof t.raw === "object" && !Array.isArray(t.raw) && (t.raw as any).tool_calls) messages.push({ ...(t.raw as any), role: "assistant", content: (t.raw as any).content ?? "" });
     else messages.push({ role: "assistant", content: t.text || "", ...(t.calls?.length ? { tool_calls: t.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.input || {}) } })) } : {}) });
   }
   return messages;
@@ -234,8 +238,10 @@ async function pesquisarWeb(pergunta: string) {
           const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
             method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": c.k },
             body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: pedido }] }], tools: [{ google_search: {} }] }),
-          });
-          const j = await r.json().catch(() => ({}));
+            signal: AbortSignal.timeout(25000),
+          }).catch(() => null);
+          if (!r) continue;
+          const j: any = await r.json().catch(() => ({}));
           const t = (j.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || "").join("").trim();
           if (r.ok && t) return { resposta: t };
         }
