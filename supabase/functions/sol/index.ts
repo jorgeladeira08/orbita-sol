@@ -106,7 +106,7 @@ const MODELOS: Record<"groq" | "gemini", Record<string, string[]>> = {
 };
 const URLS = { groq: "https://api.groq.com/openai/v1/chat/completions", gemini: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" };
 const CLAUDE = { triagem: "claude-haiku-5-5", conversa: "claude-sonnet-5-5", dicas: "claude-haiku-5-5" };
-const provedor = (k: string): Prov | "" => (k.startsWith("gsk_") ? "groq" : k.startsWith("AIza") ? "gemini" : k.startsWith("sk-ant-") ? "claude" : "");
+const provedor = (k: string): Prov | "" => (k.startsWith("gsk_") ? "groq" : (k.startsWith("AIza") || k.startsWith("AQ.")) ? "gemini" : k.startsWith("sk-ant-") ? "claude" : "");
 const ORDEM: Record<Prov, number> = { groq: 0, gemini: 1, claude: 2 };
 async function chaves(): Promise<{ k: string; p: Prov }[]> {
   const raw = String((await getS<string>("cfg_claude", "")) || "");
@@ -116,7 +116,7 @@ const iaKey = async () => (await chaves()).map((x) => x.k).join(" ");
 const provedores = async () => [...new Set((await chaves()).map((x) => x.p))].join("+");
 function validKeys(raw: string) {
   const ks = raw.split(/[\s,;]+/).filter(Boolean);
-  if (!ks.length || ks.some((k) => !provedor(k))) fail(400, "Cole a chave da Groq (gsk_…) e/ou do Gemini (AIza…). Pode colar as duas, separadas por espaço.");
+  if (!ks.length || ks.some((k) => !provedor(k))) fail(400, "Cole a chave da Groq (gsk_…) e/ou do Gemini (AIza… ou AQ.…). Pode colar as duas, separadas por espaço.");
 }
 class Limite extends Error {}
 let girar = 0; // espalha os lotes entre modelos (cada modelo tem seu próprio limite por minuto)
@@ -814,8 +814,8 @@ on("POST", "/auth/configurar", null, async ({ body }) => {
   if (!(await needsSetup())) fail(409, "O painel já foi configurado. Entre com sua senha.");
   const senha = String(body.senha || ""), key = String(body.claude || "").trim();
   if (senha.length < 8) fail(400, "A senha precisa ter pelo menos 8 caracteres.");
-  validKeys(key);
-  await setS("painel_hash", await hashPass(senha)); await setS("cfg_claude", key);
+  if (key) validKeys(key); else if (!(await iaKey())) fail(400, "Cole a chave da IA.");
+  await setS("painel_hash", await hashPass(senha)); if (key) await setS("cfg_claude", key);
   if (body.nome) await setS("cfg_nome", String(body.nome).trim().slice(0, 60));
   return { ok: true, token: await panelToken() };
 });
