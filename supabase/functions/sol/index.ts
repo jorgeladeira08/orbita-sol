@@ -597,8 +597,14 @@ async function converse(texto: string) {
   const humor = /^\s*#apoio/i.test(raw) ? "apoio" : /^\s*#elogio/i.test(raw) ? "elogio" : /^\s*#urgente/i.test(raw) ? "urgente" : null;
   const out = raw.replace(/^\s*#(apoio|elogio|urgente)\s*/i, "")
     .replace(/^\s*((oi|olá|ola|opa|e aí|e ai|bom dia|boa tarde|boa noite|pois não|pois nao|claro|certo|tudo bem)[^.!?\n]{0,25}[,.!]\s*)+(?=\S{2})/i, "").replace(/[*_#`]/g, "").trim() || "Pronto!";
-  await sql`insert into sol.chat(role,text,at) values('sol', ${out}, ${Date.now()})`;
-  return { texto: out, humor, fontes };
+  const primeiro = (await userName()).split(" ")[0];
+  let fim = out;
+  if (primeiro) { // sem "Jorge," no começo de toda resposta
+    const sem = fim.replace(new RegExp(`^${primeiro.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[,!.]\\s*`, "i"), "");
+    if (sem.length > 3) fim = sem.charAt(0).toUpperCase() + sem.slice(1);
+  }
+  await sql`insert into sol.chat(role,text,at) values('sol', ${fim}, ${Date.now()})`;
+  return { texto: fim, humor, fontes };
 }
 
 /* ================= voz neural gratuita (Gemini TTS), com Azure opcional ================= */
