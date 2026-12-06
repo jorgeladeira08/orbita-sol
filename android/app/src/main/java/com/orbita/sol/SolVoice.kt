@@ -42,6 +42,11 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
     private var player: MediaPlayer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    /** Depois de responder, a conversa continua ouvindo (sem precisar chamar de novo)? */
+    @Volatile var continuar = false
+        private set
+    private var seguimento = false
+    private val FIM = Regex("^(obrigad[oa]|valeu|só isso|so isso|pode parar|para|tchau|até mais|ate mais|nada|nada não|nada nao|cancela|esquece|tá bom|ta bom|beleza|ok|show)( sol)?[.! ]*$", RegexOption.IGNORE_CASE)
 
     init {
         tts = TextToSpeech(ctx) { status ->
@@ -50,7 +55,9 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
         }
     }
 
-    fun listen() {
+    fun listen(continuacao: Boolean = false) {
+        seguimento = continuacao
+        continuar = false
         if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
             listener.onError("O reconhecimento de voz não está disponível neste celular"); listener.onDone(); return
         }
@@ -70,10 +77,14 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
                 override fun onResults(b: Bundle?) {
                     val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                     val clean = stripWake(text)
-                    if (clean.isBlank()) { listener.onError("Não entendi. Toque e fale de novo."); listener.onDone() }
+                    if (clean.isBlank()) { if (!seguimento) listener.onError("Não entendi. Pode repetir?"); listener.onDone() }
+                    else if (seguimento && FIM.matches(clean.trim())) { listener.onHeard(clean); continuar = false; speakLocal(listOf("Às ordens.", "Disponha.", "Tô por aqui.", "Fechado.").random(), "", fim = true) }
                     else { listener.onHeard(clean); ask(clean) }
                 }
                 override fun onError(error: Int) {
+                    if (seguimento && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                        continuar = false; listener.onDone(); return // silêncio depois da resposta: encerra sem incomodar
+                    }
                     listener.onError(
                         when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Não ouvi nada. Pode repetir?"
@@ -90,6 +101,7 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
             })
         }
     }
@@ -107,11 +119,15 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
                 val fontes = if (fontesArr == null) emptyList() else (0 until fontesArr.length()).map { fontesArr.getString(it) }
                 listener.onReply(reply, fontes)
                 if (!speak) { listener.onDone(); return@launch }
+                continuar = true // depois de falar, fica ouvindo a continuação
                 val audio = if (r.isNull("audio")) "" else r.optString("audio")
                 if (audio.isNotEmpty()) playMp3(Base64.decode(audio, Base64.DEFAULT))
                 else speakLocal(reply, r.optString("humor"))
             } catch (e: Exception) {
-                listener.onError(e.message ?: "Não consegui falar com o servidor"); listener.onDone()
+                continuar = false
+                val msg = e.message ?: "Não consegui falar com o servidor"
+                listener.onError(msg)
+                if (speak) speakLocal("Perdi a conexão com o servidor. Tenta de novo em instantes.", "", fim = true) else listener.onDone()
             }
         }
     }
@@ -121,8 +137,7 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
         withContext(Dispatchers.IO) { f.writeBytes(bytes) }
         player?.release()
         player = MediaPlayer().apply {
-            setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            setAudioAttributes(Audio.atributos())
             setDataSource(f.absolutePath)
             setOnCompletionListener { listener.onDone(); it.release(); if (player === it) player = null }
             setOnErrorListener { mp, _, _ -> listener.onDone(); mp.release(); if (player === mp) player = null; true }
@@ -133,9 +148,11 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
     }
 
     /** Voz do próprio Android: tom e ritmo mais jovens, variando com a hora e o momento. */
-    private fun speakLocal(text: String, humor: String) {
+    private fun speakLocal(text: String, humor: String, fim: Boolean = false) {
         val t = tts
+        if (fim) continuar = false
         if (!ttsReady || t == null) { listener.onDone(); return }
+        runCatching { t.setAudioAttributes(Audio.atributos()) }
         val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val (rate, pitch) = when {
             humor == "apoio" -> 0.95f to 1.1f

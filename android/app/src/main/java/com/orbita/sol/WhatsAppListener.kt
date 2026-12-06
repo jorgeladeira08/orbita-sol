@@ -24,6 +24,29 @@ class WhatsAppListener : NotificationListenerService() {
         private val PKGS = setOf("com.whatsapp", "com.whatsapp.w4b")
         private val IGNORAR = Regex("""^(\d+ (novas )?mensage(m|ns)( novas)?( de \d+ conversas)?|\d+ new messages?.*|Verificando novas mensagens|Checking for new messages|Chamada de voz.*|Chamada de vídeo.*|Ligação perdida.*|Missed (voice|video) call.*)$""", RegexOption.IGNORE_CASE)
 
+        /** Última ação "Responder" de cada conversa (para a Sol responder por voz). */
+        private val respostas = java.util.concurrent.ConcurrentHashMap<String, Pair<Notification.Action, Long>>()
+        private fun chave(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}"), "").replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+
+        fun responder(c: Context, contato: String, texto: String): Boolean {
+            val alvo = chave(contato)
+            if (alvo.isEmpty() || texto.isBlank()) return false
+            val agora = System.currentTimeMillis()
+            val vivos = respostas.filterValues { agora - it.second < 24 * 3600_000L }
+            val achou = vivos[alvo] ?: vivos.entries.filter { it.key.contains(alvo) || alvo.contains(it.key) }
+                .maxByOrNull { it.value.second }?.value ?: vivos.entries.firstOrNull { e -> alvo.split(" ").all { it.length > 2 && e.key.contains(it) } }?.value
+            val acao = achou?.first ?: return false
+            return runCatching {
+                val intent = android.content.Intent()
+                val dados = android.os.Bundle()
+                acao.remoteInputs.forEach { dados.putCharSequence(it.resultKey, texto) }
+                android.app.RemoteInput.addResultsToIntent(acao.remoteInputs, intent, dados)
+                acao.actionIntent.send(c, 0, intent)
+                true
+            }.getOrDefault(false)
+        }
+
         fun ativo(c: Context): Boolean =
             Settings.Secure.getString(c.contentResolver, "enabled_notification_listeners")?.contains(c.packageName) == true
     }
@@ -35,6 +58,12 @@ class WhatsAppListener : NotificationListenerService() {
         val novas = JSONArray()
         val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
         val ehGrupo = style?.isGroupConversation == true
+        // guarda o "Responder" desta conversa para a Sol poder responder por voz
+        n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true }?.let { acao ->
+            val nome = (if (ehGrupo) style?.conversationTitle else null)?.toString()
+                ?: n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.substringBefore(" (")?.substringBefore(":")
+            if (!nome.isNullOrBlank()) respostas[chave(nome)] = acao to System.currentTimeMillis()
+        }
         if (style != null && style.messages.isNotEmpty()) {
             val grupo = if (style.isGroupConversation) style.conversationTitle?.toString() else null
             for (m in style.messages) {

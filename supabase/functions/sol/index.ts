@@ -82,79 +82,112 @@ async function waitNotices(desde: number, esperar: number) {
   return { ultimo: items.length ? items[items.length - 1].id : Math.max(desde, 0), avisos: items };
 }
 
-/* ================= Inteligência: Groq (grátis, sem cartão) ou Claude ================= */
-// A chave decide o provedor: gsk_… = Groq (plano gratuito), sk-ant-… = Claude (pago).
+/* ================= Inteligência gratuita: Groq e Gemini (e Claude, se um dia quiser) ================= */
+// O campo da chave aceita várias chaves separadas por espaço ou linha. A Sol usa a primeira que
+// responder: Groq (gsk_…), depois Gemini (AIza…), depois Claude (sk-ant-…, pago).
+// Se uma bater no limite gratuito ou falhar, a próxima assume na hora.
 type Tool = { name: string; description: string; input_schema: Record<string, unknown> };
 type Call = { id: string; name: string; input: any };
 type Turn = { role: "user" | "assistant" | "tool"; text?: string; calls?: Call[]; id?: string; raw?: unknown };
-const GROQ = {
-  triagem: ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"],
-  conversa: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"],
-  dicas: ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"],
-  busca: ["groq/compound-mini", "groq/compound"],
+type Prov = "groq" | "gemini" | "claude";
+const MODELOS: Record<"groq" | "gemini", Record<string, string[]>> = {
+  groq: {
+    triagem: ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"],
+    conversa: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b"],
+    dicas: ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"],
+    busca: ["groq/compound-mini", "groq/compound"],
+  },
+  gemini: {
+    triagem: ["gemini-flash-lite-latest", "gemini-flash-latest"],
+    conversa: ["gemini-flash-latest", "gemini-flash-lite-latest"],
+    dicas: ["gemini-flash-lite-latest", "gemini-flash-latest"],
+    busca: ["gemini-flash-latest", "gemini-flash-lite-latest"],
+  },
 };
+const URLS = { groq: "https://api.groq.com/openai/v1/chat/completions", gemini: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" };
 const CLAUDE = { triagem: "claude-haiku-5-5", conversa: "claude-sonnet-5-5", dicas: "claude-haiku-5-5" };
-const iaKey = async () => String((await getS<string>("cfg_claude", "")) || "");
-const provedor = (k: string) => (k.startsWith("gsk_") ? "groq" : k.startsWith("sk-ant-") ? "claude" : "");
-const validKey = (k: string) => { if (!provedor(k)) fail(400, "Cole a chave da Groq (começa com gsk_) ou do Claude (sk-ant-)."); };
+const provedor = (k: string): Prov | "" => (k.startsWith("gsk_") ? "groq" : k.startsWith("AIza") ? "gemini" : k.startsWith("sk-ant-") ? "claude" : "");
+const ORDEM: Record<Prov, number> = { groq: 0, gemini: 1, claude: 2 };
+async function chaves(): Promise<{ k: string; p: Prov }[]> {
+  const raw = String((await getS<string>("cfg_claude", "")) || "");
+  return [...new Set(raw.split(/[\s,;]+/).filter(Boolean))].map((k) => ({ k, p: provedor(k) as Prov })).filter((x) => x.p).sort((a, b) => ORDEM[a.p] - ORDEM[b.p]);
+}
+const iaKey = async () => (await chaves()).map((x) => x.k).join(" ");
+const provedores = async () => [...new Set((await chaves()).map((x) => x.p))].join("+");
+function validKeys(raw: string) {
+  const ks = raw.split(/[\s,;]+/).filter(Boolean);
+  if (!ks.length || ks.some((k) => !provedor(k))) fail(400, "Cole a chave da Groq (gsk_…) e/ou do Gemini (AIza…). Pode colar as duas, separadas por espaço.");
+}
 class Limite extends Error {}
 let girar = 0; // espalha os lotes entre modelos (cada modelo tem seu próprio limite por minuto)
 
-async function groqCall(models: string[], body: Record<string, unknown>, key: string) {
+// Gemini não aceita "type": ["string","null"]; simplifica o esquema
+function esquema(x: any): any {
+  if (Array.isArray(x)) return x.map(esquema);
+  if (!x || typeof x !== "object") return x;
+  const o: any = {};
+  for (const [k, v] of Object.entries(x)) {
+    if (k === "type" && Array.isArray(v)) { o.type = v.find((t) => t !== "null") || "string"; if (v.includes("null")) o.nullable = true; }
+    else o[k] = esquema(v);
+  }
+  return o;
+}
+
+async function oaiCall(p: "groq" | "gemini", models: string[], body: Record<string, unknown>, key: string) {
   let ultimo = "";
   const ordem = models.map((_, i) => models[(i + girar) % models.length]);
   for (const model of ordem) {
-    const extra: Record<string, unknown> = model.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : {};
+    const extra: Record<string, unknown> = p === "groq" && model.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : p === "gemini" ? { reasoning_effort: "low" } : {};
     for (const tentativa of [extra, {}]) {
-      const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      if (tentativa !== extra && !Object.keys(extra).length) break;
+      const r = await fetch(URLS[p], {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
         body: JSON.stringify({ model, ...body, ...tentativa }),
       });
-      const j = await r.json().catch(() => ({}));
+      const j0 = await r.json().catch(() => ({}));
+      const j = Array.isArray(j0) ? j0[0] : j0;
       if (r.ok) return j;
-      ultimo = `${model} ${r.status}: ${String(j.error?.message || "").slice(0, 160)}`;
-      if (r.status === 401) fail(400, "A chave da Groq foi recusada. Gere outra em console.groq.com/keys.");
-      if (r.status === 400 && Object.keys(tentativa).length && /reasoning|param|support/i.test(ultimo)) continue; // tenta sem o ajuste
-      if (r.status === 400 && /tool_use_failed|tool call validation/i.test(ultimo)) break; // modelo errou o formato: próximo modelo
-      if ([429, 404, 400, 413, 498, 500, 502, 503].includes(r.status)) break;
-      throw new Error(ultimo);
+      ultimo = `${p} ${model} ${r.status}: ${String(j?.error?.message || "").slice(0, 160)}`;
+      if (r.status === 401 || r.status === 403) throw new Error(`chave ${p} recusada`);
+      if (r.status === 400 && Object.keys(tentativa).length) continue; // tenta sem o ajuste
+      break; // limite, modelo indisponível ou formato errado: próximo modelo
     }
   }
-  throw new Limite(`Limite gratuito da IA atingido por agora (${ultimo}). Continuo no próximo ciclo.`);
+  throw new Limite(ultimo);
 }
 
-async function llm(tarefa: "triagem" | "conversa" | "dicas", system: string, turns: Turn[], tools: Tool[], forcar?: string, max = 1500): Promise<{ text: string; calls: Call[]; raw: unknown }> {
-  const key = await iaKey();
-  const p = provedor(key);
-  if (!p) fail(400, "Falta a chave da IA (painel › Conexões).");
-  if (p === "groq") {
-    const messages: any[] = [{ role: "system", content: system }];
-    for (const t of turns) {
-      if (t.role === "user") messages.push({ role: "user", content: t.text || "" });
-      else if (t.role === "tool") messages.push({ role: "tool", tool_call_id: t.id, content: t.text || "" });
-      else messages.push({ role: "assistant", content: t.text || null, ...(t.calls?.length ? { tool_calls: t.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.input || {}) } })) } : {}) });
-    }
-    const body: Record<string, unknown> = { messages, max_tokens: max, temperature: tarefa === "conversa" ? 0.6 : 0.2 };
+function paraOpenAI(system: string, turns: Turn[]) {
+  const messages: any[] = [{ role: "system", content: system }];
+  for (const t of turns) {
+    if (t.role === "user") messages.push({ role: "user", content: t.text || "" });
+    else if (t.role === "tool") messages.push({ role: "tool", tool_call_id: t.id, content: t.text || "" });
+    else messages.push({ role: "assistant", content: t.text || "", ...(t.calls?.length ? { tool_calls: t.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.input || {}) } })) } : {}) });
+  }
+  return messages;
+}
+
+async function llmCom(c: { k: string; p: Prov }, tarefa: "triagem" | "conversa" | "dicas", system: string, turns: Turn[], tools: Tool[], forcar?: string, max = 1500) {
+  if (c.p !== "claude") {
+    const body: Record<string, unknown> = { messages: paraOpenAI(system, turns), max_tokens: max, temperature: tarefa === "conversa" ? 0.6 : 0.2 };
     if (tools.length) {
-      body.tools = tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } }));
-      body.tool_choice = forcar ? { type: "function", function: { name: forcar } } : "auto";
+      body.tools = tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: c.p === "gemini" ? esquema(t.input_schema) : t.input_schema } }));
+      body.tool_choice = forcar ? (c.p === "gemini" ? "required" : { type: "function", function: { name: forcar } }) : "auto";
     }
-    const j = await groqCall(GROQ[tarefa], body, key);
+    const j = await oaiCall(c.p, MODELOS[c.p][tarefa], body, c.k);
     const msg = j.choices?.[0]?.message || {};
-    const calls: Call[] = (msg.tool_calls || []).map((c: any) => {
-      let input: any = {}; try { input = JSON.parse(c.function?.arguments || "{}"); } catch { /* argumentos inválidos */ }
-      return { id: c.id, name: c.function?.name, input };
+    const calls: Call[] = (msg.tool_calls || []).map((x: any, i: number) => {
+      let input: any = {}; try { input = typeof x.function?.arguments === "string" ? JSON.parse(x.function.arguments || "{}") : (x.function?.arguments || {}); } catch { /* inválido */ }
+      return { id: x.id || `c${i}`, name: x.function?.name, input };
     });
-    if (forcar && !calls.length && msg.content) { // alguns modelos devolvem o JSON no texto
+    if (forcar && !calls.length && msg.content) {
       try { const m = String(msg.content).match(/\{[\s\S]*\}/); if (m) calls.push({ id: "x", name: forcar, input: JSON.parse(m[0]) }); } catch { /* ignora */ }
     }
     return { text: String(msg.content || "").trim(), calls, raw: msg };
   }
-  // Claude
   const messages: any[] = [];
   for (const t of turns) {
     if (t.role === "user") messages.push({ role: "user", content: t.text || "" });
-    else if (t.role === "assistant") messages.push({ role: "assistant", content: t.raw || [{ type: "text", text: t.text || "" }] });
+    else if (t.role === "assistant") messages.push({ role: "assistant", content: Array.isArray(t.raw) ? t.raw : [{ type: "text", text: t.text || "…" }, ...(t.calls || []).map((x) => ({ type: "tool_use", id: x.id, name: x.name, input: x.input }))] });
     else {
       const block = { type: "tool_result", tool_use_id: t.id, content: t.text || "" };
       const last = messages[messages.length - 1];
@@ -163,33 +196,61 @@ async function llm(tarefa: "triagem" | "conversa" | "dicas", system: string, tur
     }
   }
   const r = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
+    method: "POST", headers: { "content-type": "application/json", "x-api-key": c.k, "anthropic-version": "2023-06-01" },
     body: JSON.stringify({ model: CLAUDE[tarefa], max_tokens: max, system, messages, ...(tools.length ? { tools, ...(forcar ? { tool_choice: { type: "tool", name: forcar } } : {}) } : {}) }),
   });
   const j = await r.json();
-  if (r.status === 429) throw new Limite("Limite da IA atingido por agora.");
-  if (!r.ok) throw new Error(`Claude ${r.status}: ${(j.error?.message || JSON.stringify(j)).slice(0, 300)}`);
+  if (r.status === 429 || r.status === 529) throw new Limite("claude ocupado");
+  if (r.status === 401) throw new Error("chave claude recusada");
+  if (!r.ok) throw new Error(`Claude ${r.status}: ${(j.error?.message || "").slice(0, 200)}`);
   return {
     text: (j.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("").trim(),
     calls: (j.content || []).filter((b: any) => b.type === "tool_use").map((b: any) => ({ id: b.id, name: b.name, input: b.input })),
-    raw: j.content,
+    raw: null,
   };
 }
 
-// Pesquisa na internet (Groq Compound no plano gratuito, ou a busca do Claude)
-async function pesquisarWeb(pergunta: string) {
-  const key = await iaKey();
-  const pedido = `Pesquise na web e responda em português do Brasil, em até 120 palavras, com os fatos e números principais. Pergunta: ${pergunta}`;
-  if (provedor(key) === "groq") {
-    const j = await groqCall(GROQ.busca, { messages: [{ role: "user", content: pedido }], max_tokens: 700 }, key);
-    return { resposta: String(j.choices?.[0]?.message?.content || "Não encontrei."), agora: isoLocal() };
+async function llm(tarefa: "triagem" | "conversa" | "dicas", system: string, turns: Turn[], tools: Tool[], forcar?: string, max = 1500): Promise<{ text: string; calls: Call[]; raw: unknown }> {
+  const cs = await chaves();
+  if (!cs.length) fail(400, "Falta a chave da IA (painel › Conexões).");
+  const erros: string[] = [];
+  for (const c of cs) {
+    try { return await llmCom(c, tarefa, system, turns, tools, forcar, max); }
+    catch (e) { erros.push((e as Error).message); }
   }
-  const r = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: CLAUDE.dicas, max_tokens: 800, messages: [{ role: "user", content: pedido }], tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 3 }] }),
-  });
-  const j = await r.json();
-  return { resposta: (j.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("") || "Não encontrei.", agora: isoLocal() };
+  throw new Limite(`Limite gratuito da IA atingido por agora (${erros.join(" | ").slice(0, 300)}). Continuo no próximo ciclo.`);
+}
+
+// Pesquisa na internet: Groq Compound, Google (Gemini) ou a busca do Claude, o que estiver disponível
+async function pesquisarWeb(pergunta: string) {
+  const pedido = `Pesquise na web e responda em português do Brasil, em até 100 palavras, com os fatos e números principais. Data de hoje: ${isoLocal()}. Pergunta: ${pergunta}`;
+  for (const c of await chaves()) {
+    try {
+      if (c.p === "groq") {
+        const j = await oaiCall("groq", MODELOS.groq.busca, { messages: [{ role: "user", content: pedido }], max_tokens: 700 }, c.k);
+        const t = String(j.choices?.[0]?.message?.content || ""); if (t) return { resposta: t };
+      } else if (c.p === "gemini") {
+        for (const m of MODELOS.gemini.busca) {
+          const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+            method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": c.k },
+            body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: pedido }] }], tools: [{ google_search: {} }] }),
+          });
+          const j = await r.json().catch(() => ({}));
+          const t = (j.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || "").join("").trim();
+          if (r.ok && t) return { resposta: t };
+        }
+      } else {
+        const r = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST", headers: { "content-type": "application/json", "x-api-key": c.k, "anthropic-version": "2023-06-01" },
+          body: JSON.stringify({ model: CLAUDE.dicas, max_tokens: 800, messages: [{ role: "user", content: pedido }], tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 3 }] }),
+        });
+        const j = await r.json();
+        const t = (j.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
+        if (r.ok && t) return { resposta: t };
+      }
+    } catch { /* tenta a próxima */ }
+  }
+  return { resposta: "A pesquisa na internet não respondeu agora." };
 }
 
 /* ================= Microsoft (Outlook + Teams), login do próprio usuário ================= */
@@ -433,14 +494,27 @@ async function searchMessages(termo: string) {
 }
 
 /* ================= conversa por voz ================= */
-const HUMOR: Record<string, string> = { manha: "animada", tarde: "leve e focada", noite: "tranquila" };
-const SOL = (nome: string) => `Você é a Sol, assistente pessoal de voz de ${nome || "seu usuário"} no app Órbita (Android).
-Personalidade: jovem, leve, calorosa e direta; português do Brasil informal ("tá", "bora", "pra"). Agora é ${weekday(Date.now())}, ${isoLocal()}; seu tom neste horário é ${HUMOR[period()]}.
-Sua resposta será FALADA em voz alta: frases curtas, sem markdown, listas, emojis, links ou símbolos. Em geral até 3 frases. Para explicações ou resultados de pesquisa, até 120 palavras, direto ao ponto.
-Você tem autonomia: use as ferramentas para agir (ver o dia, buscar nos emails/Teams/WhatsApp, criar, concluir e adiar tarefas, fechar o dia, pausar ou retomar a gestão) e pesquise na internet sempre que a pergunta envolver informação atual, fatos de que não tem certeza, preços, notícias, endereços ou quando pedirem. Confirme em uma frase o que fez.
-Nunca invente mensagens, pessoas, prazos ou números. Se não encontrar, diga.
-Dê sugestões práticas para otimizar o tempo quando fizer sentido.
-Se o usuário parecer cansado, ansioso ou sobrecarregado, comece com a marca #apoio, acolha primeiro e ofereça aliviar a agenda. Se ele contou uma conquista ou concluiu algo, comece com #elogio e comemore. Caso contrário, sem marca.`;
+const HUMOR: Record<string, string> = { manha: "disposta e animada", tarde: "focada e leve", noite: "calma e acolhedora" };
+const SOL = (nome: string) => `Você é a Sol, a assistente pessoal de voz de ${nome || "seu usuário"}, no estilo do JARVIS do Homem de Ferro, só que brasileira, jovem e mulher.
+Agora é ${weekday(Date.now())}, ${isoLocal()}. Seu tom neste horário: ${HUMOR[period()]}.
+
+Jeito de ser:
+- Fiel escudeira: confiante, elegante, bem-humorada na medida (uma tirada leve de vez em quando, nunca piada longa), sempre um passo à frente.
+- Trate o usuário pelo primeiro nome${nome ? ` (${nome.split(" ")[0]})` : ""}, sem formalidade excessiva. Português do Brasil natural.
+- Proativa: ao responder, se perceber algo relevante (um prazo próximo, uma reunião em seguida, uma mensagem importante), mencione em uma frase.
+- Execute primeiro, comente depois: quando o pedido for claro, use as ferramentas e confirme em uma frase curta ("Feito.", "Pronto, anotado para sexta às 10.").
+
+Sua resposta será FALADA, muitas vezes enquanto o usuário DIRIGE:
+- Frases curtas e diretas. Normalmente 1 ou 2 frases; no máximo 4 para explicações ou pesquisas.
+- Sem markdown, listas, emojis, links, siglas soletradas ou números de telefone.
+- Nunca peça para ele olhar a tela ou digitar algo.
+- Se tiver várias coisas, diga quantas são e as 2 ou 3 mais importantes, e ofereça o resto.
+
+Ferramentas: ver o dia, ler as mensagens recentes, buscar nas mensagens, criar, concluir e adiar tarefas, fechar o dia, pausar ou retomar a gestão, pesquisar na internet e responder no WhatsApp.
+- Pesquise na internet sempre que envolver informação atual (trânsito, clima, notícias, preços, horários, endereços) ou algo que você não sabe com certeza.
+- Responder no WhatsApp: primeiro leia de volta para quem vai e o texto, e pergunte "Mando?". Só chame responder_whatsapp depois que ele confirmar (sim, manda, pode mandar). Se ele mudar o texto, confirme de novo.
+- Nunca invente mensagens, pessoas, prazos ou números. Se não encontrar, diga.
+Se o usuário parecer cansado, ansioso ou sobrecarregado, comece com a marca #apoio, acolha e ofereça aliviar a agenda. Se ele contou uma conquista ou concluiu algo, comece com #elogio e comemore em uma frase. Caso contrário, sem marca.`;
 const TOOLS = [
   { name: "ver_dia", description: "Agenda de hoje, tarefas abertas com prazo e avisos recentes.", input_schema: { type: "object", properties: {} } },
   { name: "buscar_mensagens", description: "Busca nos emails do Outlook, chats do Teams e mensagens do WhatsApp por palavras-chave.", input_schema: { type: "object", properties: { termo: { type: "string" } }, required: ["termo"] } },
@@ -449,6 +523,8 @@ const TOOLS = [
   { name: "adiar_tarefa", description: "Adia uma tarefa por decisão do usuário.", input_schema: { type: "object", properties: { id: { type: "integer" }, para: { type: "string", description: "uma_hora, amanha, segunda ou data ISO 8601" } }, required: ["id", "para"] } },
   { name: "fechar_dia", description: "Lista o que tinha prazo até hoje e continua aberto.", input_schema: { type: "object", properties: {} } },
   { name: "gestao", description: "Pausa (modo folga) ou retoma a leitura automática.", input_schema: { type: "object", properties: { ativa: { type: "boolean" } }, required: ["ativa"] } },
+  { name: "mensagens_recentes", description: "Lista as mensagens que chegaram recentemente (Outlook, Teams e WhatsApp), mais novas primeiro.", input_schema: { type: "object", properties: { horas: { type: "integer", description: "Quantas horas para trás (padrão 3)" }, origem: { type: "string", enum: ["todas", "outlook", "teams", "whatsapp"] } } } },
+  { name: "responder_whatsapp", description: "Envia uma resposta no WhatsApp para um contato ou grupo que mandou mensagem recentemente. Só use depois de o usuário confirmar o texto.", input_schema: { type: "object", properties: { contato: { type: "string", description: "Nome do contato ou do grupo, como aparece na mensagem" }, texto: { type: "string" } }, required: ["contato", "texto"] } },
   { name: "pesquisar_web", description: "Pesquisa na internet informação atual: notícias, preços, horários, endereços, fatos que você não sabe com certeza.", input_schema: { type: "object", properties: { pergunta: { type: "string" } }, required: ["pergunta"] } },
 ];
 const EXEC: Record<string, (i: any) => Promise<unknown>> = {
@@ -466,6 +542,18 @@ const EXEC: Record<string, (i: any) => Promise<unknown>> = {
   concluir_tarefa: ({ id }) => acoes.concluir(id),
   adiar_tarefa: ({ id, para }) => acoes.adiar(id, para),
   fechar_dia: async () => ({ abertos: await acoes.abertosHoje() }),
+  mensagens_recentes: async ({ horas, origem }) => {
+    const desde = Date.now() - Math.min(48, Math.max(1, Number(horas) || 3)) * HOUR;
+    const o = ["outlook", "teams", "whatsapp"].includes(origem) ? origem : null;
+    const r = await sql`select source,sender,subject,text,received_at from sol.items where received_at>${desde} ${o ? sql`and source=${o}` : sql``} order by received_at desc limit 15`;
+    return r.length ? r.map((i: any) => ({ origem: SRC[i.source], de: i.sender, quando: hm(i.received_at), assunto: i.subject, texto: String(i.text).slice(0, 300) })) : { resultado: "nenhuma mensagem nesse período" };
+  },
+  responder_whatsapp: async ({ contato, texto }) => {
+    const c = String(contato || "").trim(), t = String(texto || "").trim();
+    if (!c || !t) return { erro: "faltou o contato ou o texto" };
+    await push({ tipo: "responder", nivel: "baixa", titulo: c.slice(0, 120), texto: t.slice(0, 1000) });
+    return { ok: true, observacao: "Enviado ao celular para mandar pelo WhatsApp. Só funciona se essa conversa mandou mensagem recentemente." };
+  },
   pesquisar_web: ({ pergunta }) => pesquisarWeb(String(pergunta || "")),
   gestao: async ({ ativa }) => { await setS("gestao", !!ativa); return { ok: true, gestao: ativa ? "ativa" : "modo folga" }; },
 };
@@ -726,7 +814,7 @@ on("POST", "/auth/configurar", null, async ({ body }) => {
   if (!(await needsSetup())) fail(409, "O painel já foi configurado. Entre com sua senha.");
   const senha = String(body.senha || ""), key = String(body.claude || "").trim();
   if (senha.length < 8) fail(400, "A senha precisa ter pelo menos 8 caracteres.");
-  validKey(key);
+  validKeys(key);
   await setS("painel_hash", await hashPass(senha)); await setS("cfg_claude", key);
   if (body.nome) await setS("cfg_nome", String(body.nome).trim().slice(0, 60));
   return { ok: true, token: await panelToken() };
@@ -747,7 +835,7 @@ on("GET", "/api/painel/conexoes", "painel", async ({ url }) => {
   const base = `${Deno.env.get("SUPABASE_URL")}/functions/v1/sol`;
   const visto = (await getS<number>("celular_visto", 0))!;
   return {
-    microsoft: await msStatus(), msClientId: await msClientId(), ia: provedor(await iaKey()) || false, voz: !!(await getS<any>("cfg_azure"))?.key,
+    microsoft: await msStatus(), msClientId: await msClientId(), ia: (await provedores()) || false, voz: !!(await getS<any>("cfg_azure"))?.key,
     gestao: await gestaoAtiva(), ultimaLeitura: await getS("ultima_leitura", 0), log: await getS("log_leitura"),
     celular: { conectado: Date.now() - visto < 3 * 60000, vistoEm: visto, whatsapp: Number((await sql`select count(*) n from sol.items where source='whatsapp' and received_at>${Date.now() - DAY}`)[0].n) },
     pareamento: { servidor: base, token: await getS("app_token"), link: `orbita://parear?s=${encodeURIComponent(base)}&t=${encodeURIComponent((await getS<string>("app_token"))!)}` },
@@ -763,7 +851,7 @@ on("POST", "/api/painel/microsoft/id", "painel", async ({ body }) => {
 on("POST", "/api/painel/microsoft/conectar", "painel", () => msStart());
 on("POST", "/api/painel/ler-agora", "painel", () => cycle(true));
 on("POST", "/api/painel/claude", "painel", async ({ body }) => {
-  const k = String(body.chave || "").trim(); validKey(k);
+  const k = String(body.chave || "").trim(); validKeys(k);
   await setS("cfg_claude", k); return { ok: true };
 });
 on("POST", "/api/painel/voz", "painel", async ({ body }) => {

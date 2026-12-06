@@ -173,6 +173,12 @@ class SolService : Service(), SolVoice.Listener {
                 val avisos = r.optJSONArray("avisos")
                 if (avisos != null) for (i in 0 until avisos.length()) {
                     val a = avisos.getJSONObject(i)
+                    if (a.optString("tipo") == "responder") { // pedido de voz: responder no WhatsApp
+                        if (!WhatsAppListener.responder(this, a.optString("titulo"), a.optString("texto")))
+                            Notifier.show(this, mapOf("nivel" to "media", "titulo" to "Não consegui responder ${a.optString("titulo")}",
+                                "texto" to "Essa conversa não tem notificação recente no WhatsApp. Abra o WhatsApp para responder."))
+                        continue
+                    }
                     Notifier.show(this, mapOf(
                         "notif" to (1000 + a.optLong("id") % 100000).toString(),
                         "id" to a.optLong("tarefa").toString(),
@@ -235,15 +241,22 @@ class SolService : Service(), SolVoice.Listener {
         if (busy) return
         busy = true
         stopWake()
+        val bt = Audio.iniciar(this)
         runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70).startTone(ToneGenerator.TONE_PROP_ACK, 150) }
-        update("Tô ouvindo…")
-        main.postDelayed({ voice.listen() }, 350)
+        update(if (bt) "Tô ouvindo pelo fone…" else "Tô ouvindo…")
+        main.postDelayed({ voice.listen() }, if (bt) 900L else 300L) // o Bluetooth leva um instante para abrir o microfone
     }
 
     override fun onHeard(text: String) = update("Você: $text")
     override fun onReply(text: String, fontes: List<String>) = update("Sol: $text")
     override fun onError(msg: String) = update(msg)
     override fun onDone() {
+        if (voice.continuar && Prefs.conversaContinua(this) && !paused) {
+            update("Pode continuar, tô ouvindo…")
+            main.postDelayed({ voice.listen(continuacao = true) }, 250)
+            return
+        }
+        Audio.encerrar(this)
         busy = false
         main.postDelayed({ startWake() }, 500)
     }
@@ -252,6 +265,7 @@ class SolService : Service(), SolVoice.Listener {
         running = false
         poll?.cancel()
         stopWake()
+        Audio.encerrar(this)
         voice.release()
         scope.cancel()
         super.onDestroy()

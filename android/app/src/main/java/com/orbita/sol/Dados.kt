@@ -27,6 +27,10 @@ object Prefs {
     fun setLastAviso(c: Context, id: Long) = sp(c).edit().putLong("ultimoAviso", id).apply()
     fun ocultarGrupos(c: Context) = sp(c).getBoolean("ocultarGrupos", false)
     fun setOcultarGrupos(c: Context, on: Boolean) = sp(c).edit().putBoolean("ocultarGrupos", on).apply()
+    fun usarFone(c: Context) = sp(c).getBoolean("usarFone", true)
+    fun setUsarFone(c: Context, on: Boolean) = sp(c).edit().putBoolean("usarFone", on).apply()
+    fun conversaContinua(c: Context) = sp(c).getBoolean("continua", true)
+    fun setConversaContinua(c: Context, on: Boolean) = sp(c).edit().putBoolean("continua", on).apply()
     fun configured(c: Context) = server(c).startsWith("http") && token(c).isNotEmpty()
 }
 

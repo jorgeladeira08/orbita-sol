@@ -510,6 +510,24 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                 }
             }
             item {
+                var cont by remember { mutableStateOf(Prefs.conversaContinua(ctx)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Conversa contínua: depois de responder, continuo ouvindo (diga \"obrigado\" para encerrar)", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Ink)
+                    Switch(checked = cont, onCheckedChange = { cont = it; Prefs.setConversaContinua(ctx, it) })
+                }
+            }
+            item {
+                var fone by remember { mutableStateOf(Prefs.usarFone(ctx)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Usar o fone ou o som do carro (Bluetooth) para ouvir e falar", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Ink)
+                    Switch(checked = fone, onCheckedChange = { fone = it; Prefs.setUsarFone(ctx, it) })
+                }
+            }
+            item {
+                Text("No carro: deixe o celular no suporte com a tela apagada mesmo. Diga \"${Prefs.wakePhrase(ctx)}\", espere o bip e fale. Eu respondo pelo som do carro e baixo a música enquanto falo. Funciona com o celular bloqueado.",
+                    fontSize = 13.sp, color = Mut)
+            }
+            item {
                 OutlinedButton(onClick = {
                     Prefs.setPhrase(ctx, frase)
                     SolService.send(ctx, SolService.RECARREGAR)
