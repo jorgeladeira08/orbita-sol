@@ -80,7 +80,7 @@ object VoskModel {
 /**
  * Serviço que mantém a Sol por perto enquanto a gestão está ativa:
  * 1) fica conectado ao seu servidor e mostra os avisos na hora (alta = tela cheia com som);
- * 2) escuta a frase de chamada (ex.: "Ei, Sol") no próprio celular e abre a conversa por voz.
+ * 2) escuta a frase de chamada (ex.: "Me escuta, Sol") no próprio celular e abre a conversa por voz.
  */
 class SolService : Service(), SolVoice.Listener {
 
@@ -89,6 +89,11 @@ class SolService : Service(), SolVoice.Listener {
         const val PAUSAR = "pausar"
         const val RETOMAR = "retomar"
         const val RECARREGAR = "recarregar"
+        const val ANUNCIAR = "anunciar"
+        /** Fala um recado pelo fone/carro (se estiver conectado e a opção ligada). */
+        fun anunciar(c: Context, texto: String, tom: String = "normal") {
+            if (running) runCatching { c.startService(Intent(c, SolService::class.java).setAction(ANUNCIAR).putExtra("texto", texto).putExtra("tom", tom)) }
+        }
         fun start(c: Context) { runCatching { ContextCompat.startForegroundService(c, Intent(c, SolService::class.java)) } }
         fun stop(c: Context) { c.stopService(Intent(c, SolService::class.java)) }
         fun send(c: Context, action: String) { if (running) runCatching { c.startService(Intent(c, SolService::class.java).setAction(action)) } }
@@ -104,6 +109,20 @@ class SolService : Service(), SolVoice.Listener {
     private var busy = false
     private var paused = false
     private var status = "Conectada ao seu servidor"
+    private val fila = ArrayDeque<Pair<String, String>>() // recados esperando para serem falados
+    private var verificar = false
+
+    /** Fala o próximo recado da fila, se a Sol estiver livre e o fone/carro conectado. */
+    private fun proximoRecado() {
+        if (busy || paused || fila.isEmpty()) return
+        if (!Prefs.falarRecados(this) || !Audio.foneConectado(this)) { fila.clear(); return }
+        val (texto, tom) = fila.removeFirst()
+        busy = true
+        stopWake()
+        val bt = Audio.iniciar(this)
+        update("Sol: $texto")
+        main.postDelayed({ voice.falar(texto, tom) }, if (bt) 700L else 150L)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -117,6 +136,7 @@ class SolService : Service(), SolVoice.Listener {
             PAUSAR -> { paused = true; stopWake(); return START_STICKY }
             RETOMAR -> { paused = false; startWake(); return START_STICKY }
             RECARREGAR -> { stopWake(); if (!micAllowed) goForeground(); startWake(); return START_STICKY }
+            ANUNCIAR -> { intent.getStringExtra("texto")?.let { fila.addLast(it to (intent.getStringExtra("tom") ?: "normal")) }; proximoRecado(); return START_STICKY }
         }
         if (!goForeground()) { stopSelf(); return START_NOT_STICKY }
         running = true
@@ -173,6 +193,16 @@ class SolService : Service(), SolVoice.Listener {
                 val avisos = r.optJSONArray("avisos")
                 if (avisos != null) for (i in 0 until avisos.length()) {
                     val a = avisos.getJSONObject(i)
+                    val falado = a.optString("tipo") != "responder" && Prefs.falarRecados(this) && Audio.foneConectado(this) &&
+                        (a.optString("nivel") in setOf("alta", "media") || a.optString("tipo") in setOf("bomdia", "fechamento"))
+                    if (falado) {
+                        val fala = a.optString("fala").ifBlank { "${a.optString("titulo")}. ${a.optString("texto")}" }
+                        fila.addLast(fala to a.optString("tom").ifBlank { if (a.optString("nivel") == "alta") "urgente" else "normal" })
+                        Notifier.show(this, mapOf("notif" to (1000 + a.optLong("id") % 100000).toString(), "id" to a.optLong("tarefa").toString(),
+                            "nivel" to "media", "titulo" to a.optString("titulo"), "texto" to a.optString("texto")))
+                        main.post { proximoRecado() }
+                        continue
+                    }
                     if (a.optString("tipo") == "responder") { // pedido de voz: responder no WhatsApp
                         if (!WhatsAppListener.responder(this, a.optString("titulo"), a.optString("texto")))
                             Notifier.show(this, mapOf("nivel" to "media", "titulo" to "Não consegui responder ${a.optString("titulo")}",
@@ -210,6 +240,11 @@ class SolService : Service(), SolVoice.Listener {
                 if (paused || busy || speech != null) return@launch
                 val grammar = "[\"$words\", \"[unk]\"]"
                 val rec = Recognizer(model, 16000.0f, grammar)
+                verificar = false
+                if (VozDono.ativa(this@SolService)) { // só acorda com a sua voz
+                    val spk = runCatching { VozDono.carregar(this@SolService) { update(it) } }.getOrNull()
+                    if (spk != null) { rec.setSpeakerModel(spk); verificar = true }
+                }
                 val svc = SpeechService(rec, 16000.0f)
                 recognizer = rec; speech = svc
                 svc.startListening(object : RecognitionListener {
@@ -219,8 +254,14 @@ class SolService : Service(), SolVoice.Listener {
                     override fun onError(exception: Exception?) { update("Erro no microfone: ${exception?.message}") }
                     override fun onTimeout() {}
                     private fun check(h: String?, key: String) {
-                        val heard = runCatching { JSONObject(h ?: "{}").optString(key) }.getOrDefault("")
-                        if (heard.isNotBlank() && norm(heard).contains(words)) main.post { onWake() }
+                        val j = runCatching { JSONObject(h ?: "{}") }.getOrNull() ?: return
+                        val heard = j.optString(key)
+                        if (heard.isBlank() || !norm(heard).contains(words)) return
+                        if (verificar) {
+                            if (key != "text") return // a impressão de voz só vem no resultado final da frase
+                            if (!VozDono.ehVoce(this@SolService, j)) { main.post { update("Ouvi \"$phrase\", mas não era a sua voz.") }; return }
+                        }
+                        main.post { onWake() }
                     }
                 })
                 update("Diga \"$phrase\" para me chamar")
@@ -258,6 +299,7 @@ class SolService : Service(), SolVoice.Listener {
         }
         Audio.encerrar(this)
         busy = false
+        if (fila.isNotEmpty()) { main.postDelayed({ proximoRecado(); if (!busy) startWake() }, 400); return }
         main.postDelayed({ startWake() }, 500)
     }
 

@@ -496,7 +496,7 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
             item { Secao("Chamar a Sol pela voz") }
             item {
                 OutlinedTextField(frase, { frase = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text("Frase de chamada (ex.: Ei, Sol)") })
+                    label = { Text("Frase de chamada (ex.: Me escuta, Sol)") })
             }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -538,6 +538,81 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                 Text(if (VoskModel.ready(ctx)) "A frase é reconhecida dentro do celular; nenhum áudio sai daqui até você chamar."
                     else "Na primeira vez, baixo a voz de chamada (uns 30 MB). Prefira estar no Wi-Fi.",
                     fontSize = 13.sp, color = Mut)
+            }
+
+            item { Secao("Só atender a sua voz") }
+            item {
+                var cad by remember { mutableStateOf(VozDono.cadastrada(ctx)) }
+                var ativa by remember { mutableStateOf(VozDono.ativa(ctx)) }
+                var rigor by remember { mutableStateOf(VozDono.rigor(ctx)) }
+                var prog by remember { mutableStateOf("") }
+                var gravando by remember { mutableStateOf(false) }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (cad) "Sua voz está cadastrada. A Sol só acorda quando é você que diz \"${Prefs.wakePhrase(ctx)}\"."
+                        else "Cadastre sua voz para a Sol não acordar com outras pessoas, rádio ou vídeos. Leva 30 segundos, num lugar silencioso.",
+                        fontSize = 14.sp, color = if (cad) Ok else Ink)
+                    if (prog.isNotEmpty()) Text(prog, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Indigo)
+                    Button(enabled = !gravando, onClick = {
+                        if (!granted(Manifest.permission.RECORD_AUDIO)) { perms.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); return@Button }
+                        gravando = true
+                        SolService.send(ctx, SolService.PAUSAR)
+                        lifecycleScope.launch {
+                            delay(600)
+                            val ok = runCatching { VozDono.cadastrar(ctx) { m -> runOnUiThread { prog = m } } }.getOrElse { prog = "Não deu: ${it.message}"; false }
+                            if (ok) { prog = "Pronto! Agora eu reconheço a sua voz."; cad = true; ativa = true }
+                            else if (!prog.startsWith("Não deu")) prog = "Não consegui ouvir todas as vezes. Tente de novo, falando perto do celular."
+                            gravando = false
+                            SolService.send(ctx, SolService.RETOMAR)
+                            SolService.send(ctx, SolService.RECARREGAR)
+                        }
+                    }, colors = ButtonDefaults.buttonColors(containerColor = Indigo)) { Text(if (cad) "Cadastrar de novo" else "Cadastrar minha voz") }
+                    if (cad) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Só atender a minha voz", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Ink)
+                            Switch(checked = ativa, onCheckedChange = { ativa = it; VozDono.setAtiva(ctx, it); SolService.send(ctx, SolService.RECARREGAR) })
+                        }
+                        Text("Rigor (se ela às vezes não te atender, use Flexível; se acordar com outras vozes, use Rígido):", fontSize = 13.sp, color = Mut)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("Flexível", "Normal", "Rígido").forEachIndexed { i, n ->
+                                FilterChip(selected = rigor == i, onClick = { rigor = i; VozDono.setRigor(ctx, i) }, label = { Text(n) })
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Secao("Recados falados e voz da Sol") }
+            item {
+                var rec by remember { mutableStateOf(Prefs.falarRecados(ctx)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Com fone ou no carro, eu te conto os recados falando (e você responde na hora)", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Ink)
+                    Switch(checked = rec, onCheckedChange = { rec = it; Prefs.setFalarRecados(ctx, it) })
+                }
+            }
+            item {
+                var wa by remember { mutableStateOf(Prefs.falarWhats(ctx)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Ler na hora as mensagens individuais do WhatsApp (grupos não)", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Ink)
+                    Switch(checked = wa, onCheckedChange = { wa = it; Prefs.setFalarWhats(ctx, it) })
+                }
+            }
+            item {
+                Text("Sem fone ou carro, os recados continuam chegando só com o som curto e o alerta na tela. Com fone, alta e média importância são faladas; o tom muda: firme para o urgente, leve para o resto, calmo quando você estiver cansado.",
+                    fontSize = 13.sp, color = Mut)
+            }
+            item {
+                var voz by remember { mutableStateOf(Prefs.voz(ctx)) }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Voz da Sol (toque para ouvir):", fontWeight = FontWeight.Bold, color = Ink)
+                    Prefs.VOZES.chunked(2).forEach { par ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            par.forEach { (nome, jeito) ->
+                                FilterChip(selected = voz == nome, onClick = { voz = nome; Prefs.setVoz(ctx, nome); voice.amostra(nome) },
+                                    label = { Text("$nome · $jeito", fontSize = 13.sp) })
+                            }
+                        }
+                    }
+                }
             }
 
             item { Secao("Ler WhatsApp") }

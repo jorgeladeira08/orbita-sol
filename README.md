@@ -63,7 +63,12 @@ Pronto. A partir daqui a Sol trabalha sozinha a cada 10 minutos.
 
 ## No dia a dia
 
-- **"Ei, Sol…"**: "como está meu dia?", "o que a Marina pediu?", "pesquisa o horário do voo LA3040", "cria uma tarefa de ligar pro contador até sexta", "terminei a proposta", "deixa o relatório para amanhã", "estou sobrecarregado", "fecha o dia".
+- **Como o JARVIS**: diga "Me escuta, Sol", espere o bip e fale. Ela responde e continua ouvindo até você dizer "obrigado" ou ficar quieto. Funciona com a tela bloqueada.
+- **Só a sua voz**: em app › Ajustes › *Cadastrar minha voz*, diga a frase 5 vezes. A partir daí ela só acorda com você (a impressão de voz fica no celular).
+- **Recados falados**: com fone ou no carro, ela conta as novidades importantes e as mensagens individuais do WhatsApp em voz alta, e você responde na hora ("responde que chego em 10 minutos").
+- **Voz**: neural e feminina (Gemini, grátis), com tom que muda conforme a importância. Escolha entre 8 vozes em Ajustes. Se o limite grátis do dia acabar, ela usa a voz do Android.
+
+- **"Me escuta, Sol…"**: "como está meu dia?", "o que a Marina pediu?", "pesquisa o horário do voo LA3040", "cria uma tarefa de ligar pro contador até sexta", "terminei a proposta", "deixa o relatório para amanhã", "estou sobrecarregado", "fecha o dia".
   - Para trocar a frase de chamada: app › Ajustes › *Frase de chamada*.
   - A frase é reconhecida **dentro do celular**. Nenhum áudio sai dele até você chamar.
 - **Alertas**:
@@ -83,7 +88,7 @@ Pronto. A partir daqui a Sol trabalha sozinha a cada 10 minutos.
 | Grupo silenciado no WhatsApp | Grupo silenciado não gera notificação, então a Sol não tem o que ler. No grupo, desative *Silenciar* e escolha *Todas as mensagens*. Em *WhatsApp › Configurações › Notificações › Grupos*, coloque Tom = Nenhum e Vibrar = Desativado. No app Sol, ligue **Silenciar grupos pela Sol**: ela lê e tira a notificação da tela. |
 | O WhatsApp não aparece | Confira em app › Ajustes se a leitura das notificações está ligada e se as notificações do WhatsApp estão ativas. Conversas silenciadas e mensagens lidas antes da notificação não chegam. |
 | O alerta alto não abre em tela cheia | App › Ajustes › *Permitir alerta em tela cheia* (Android 14 ou mais novo). |
-| "Ei, Sol" parou depois de reiniciar o celular | Abra o app uma vez: o Android só deixa religar o microfone com o app aberto. Os alertas continuam chegando mesmo assim. |
+| "Me escuta, Sol" parou depois de reiniciar o celular | Abra o app uma vez: o Android só deixa religar o microfone com o app aberto. Os alertas continuam chegando mesmo assim. |
 | Atualizar o app | App › Ajustes › *Baixar a versão mais nova* (instale por cima). |
 | Voz neural (opcional) | Crie um recurso **Speech** no portal Azure (plano gratuito F0). A chave entra pela rota `/api/painel/voz`. Sem ela, a Sol usa a voz do Android. |
 

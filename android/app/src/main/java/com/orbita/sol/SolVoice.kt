@@ -113,7 +113,7 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
         listener.onState("pensando")
         scope.launch {
             try {
-                val r = JSONObject(Api(ctx).post("/api/app/sol", JSONObject().put("texto", text).put("audio", speak)))
+                val r = JSONObject(Api(ctx).post("/api/app/sol", JSONObject().put("texto", text).put("audio", speak).put("voz", Prefs.voz(ctx))))
                 val reply = r.optString("texto")
                 val fontesArr = r.optJSONArray("fontes")
                 val fontes = if (fontesArr == null) emptyList() else (0 until fontesArr.length()).map { fontesArr.getString(it) }
@@ -133,7 +133,7 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
     }
 
     private suspend fun playMp3(bytes: ByteArray) {
-        val f = File(ctx.cacheDir, "sol_resposta.mp3")
+        val f = File(ctx.cacheDir, "sol_resposta.audio")
         withContext(Dispatchers.IO) { f.writeBytes(bytes) }
         player?.release()
         player = MediaPlayer().apply {
@@ -154,9 +154,12 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
         if (!ttsReady || t == null) { listener.onDone(); return }
         runCatching { t.setAudioAttributes(Audio.atributos()) }
         val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        escolherVozFeminina(t)
         val (rate, pitch) = when {
+            humor == "urgente" -> 1.15f to 1.08f
             humor == "apoio" -> 0.95f to 1.1f
             humor == "elogio" -> 1.12f to 1.3f
+            humor == "leve" -> 1.0f to 1.12f
             h in 5..11 -> 1.1f to 1.25f
             h in 12..17 -> 1.05f to 1.18f
             else -> 0.98f to 1.1f
@@ -172,12 +175,49 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
         t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sol")
     }
 
+    /** Recado falado (fone/carro): a Sol conta a novidade com a voz neural e depois fica ouvindo a sua resposta. */
+    fun falar(texto: String, tom: String) {
+        seguimento = false
+        continuar = false
+        listener.onState("falando")
+        scope.launch {
+            val r = Api(ctx).postRapido("/api/app/falar", JSONObject().put("texto", texto).put("tom", tom).put("voz", Prefs.voz(ctx)), 10)
+            val audio = runCatching { JSONObject(r ?: "{}").optString("audio") }.getOrDefault("")
+            continuar = true
+            try {
+                if (audio.isNotEmpty() && audio != "null") playMp3(Base64.decode(audio, Base64.DEFAULT)) else speakLocal(texto, tom)
+            } catch (e: Exception) { speakLocal(texto, tom) }
+        }
+    }
+
+    /** Ouve uma amostra da voz escolhida. */
+    fun amostra(voz: String) {
+        scope.launch {
+            val r = Api(ctx).postRapido("/api/app/falar", JSONObject().put("texto", "Oi! Eu sou a Sol. Bora organizar seu dia?").put("tom", "normal").put("voz", voz).put("registrar", false), 15)
+            val audio = runCatching { JSONObject(r ?: "{}").optString("audio") }.getOrDefault("")
+            if (audio.isNotEmpty() && audio != "null") runCatching { playMp3(Base64.decode(audio, Base64.DEFAULT)) }
+            else speakLocal("Oi! Eu sou a Sol. A voz neural não respondeu agora, então essa é a voz do Android.", "normal")
+        }
+    }
+
+    /** Na voz do Android, prefere uma voz feminina em português do Brasil. */
+    private var vozEscolhida = false
+    private fun escolherVozFeminina(t: TextToSpeech) {
+        if (vozEscolhida) return
+        vozEscolhida = true
+        runCatching {
+            val br = t.voices.filter { it.locale.language == "pt" && it.locale.country.equals("BR", true) && !it.features.contains("notInstalled") }
+            val fem = br.firstOrNull { v -> v.features.any { it.contains("female", true) } || Regex("afs|-f-|female|feminin", RegexOption.IGNORE_CASE).containsMatchIn(v.name) }
+            (fem ?: br.maxByOrNull { it.quality })?.let { t.voice = it }
+        }
+    }
+
     fun stopSpeaking() {
         player?.let { runCatching { it.stop() }; it.release() }; player = null
         tts?.stop()
     }
 
-    /** Tira a frase de chamada do começo ("Ei, Sol, ..."). */
+    /** Tira a frase de chamada do começo ("Me escuta, Sol, ..."). */
     private fun stripWake(text: String): String {
         val norm = { s: String -> s.lowercase(Locale("pt", "BR")).replace(Regex("[^\\p{L}\\p{N} ]"), "").trim() }
         val phrase = norm(Prefs.wakePhrase(ctx))

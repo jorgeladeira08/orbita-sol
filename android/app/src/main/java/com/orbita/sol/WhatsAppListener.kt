@@ -76,7 +76,17 @@ class WhatsAppListener : NotificationListenerService() {
             val texto = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString()
             add(novas, titulo, texto, sbn.postTime, null)
         }
-        if (novas.length() > 0) { Fila.add(this, novas); Fila.enviar(this) }
+        if (novas.length() > 0) {
+            Fila.add(this, novas); Fila.enviar(this)
+            // no fone/carro, a Sol conta na hora as mensagens de conversas individuais
+            if (!ehGrupo && Prefs.falarRecados(this) && Prefs.falarWhats(this) && Audio.foneConectado(this)) {
+                val ultima = novas.getJSONObject(novas.length() - 1)
+                val de = ultima.optString("de").substringBefore(" (")
+                val txt = ultima.optString("texto").take(220)
+                val fala = if (novas.length() > 1) "$de mandou ${novas.length()} mensagens no WhatsApp. A última: $txt" else "$de no WhatsApp: $txt"
+                SolService.anunciar(this, fala, "normal")
+            }
+        }
         // "Silenciar grupos pela Sol": li a mensagem, então tiro a notificação da tela (o grupo fica como silenciado para você)
         if (ehGrupo && Prefs.ocultarGrupos(this)) {
             runCatching { cancelNotification(sbn.key) }

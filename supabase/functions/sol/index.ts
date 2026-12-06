@@ -65,9 +65,9 @@ const userName = async () => (await getS<string>("cfg_nome", "")) || "";
 const gestaoAtiva = async () => (await getS<boolean>("gestao", true)) !== false;
 
 /* ================= avisos para o celular ================= */
-async function push(d: { tipo?: string; nivel?: string; titulo: string; texto?: string; id?: number }) {
-  await sql`insert into sol.outbox(tipo,nivel,titulo,texto,tarefa,at)
-            values(${d.tipo || "aviso"}, ${d.nivel || "baixa"}, ${d.titulo}, ${d.texto || ""}, ${d.id || null}, ${Date.now()})`;
+async function push(d: { tipo?: string; nivel?: string; titulo: string; texto?: string; id?: number; fala?: string; tom?: string }) {
+  await sql`insert into sol.outbox(tipo,nivel,titulo,texto,tarefa,at,fala,tom)
+            values(${d.tipo || "aviso"}, ${d.nivel || "baixa"}, ${d.titulo}, ${d.texto || ""}, ${d.id || null}, ${Date.now()}, ${d.fala || null}, ${d.tom || null})`;
   await sql`delete from sol.outbox where at < ${Date.now() - 7 * DAY}`;
 }
 async function waitNotices(desde: number, esperar: number) {
@@ -75,7 +75,7 @@ async function waitNotices(desde: number, esperar: number) {
   const ultimo = Number((await sql`select coalesce(max(id),0) m from sol.outbox`)[0].m);
   if (desde < 0) return { ultimo, avisos: [] };
   const list = async () => (await sql`select * from sol.outbox where id > ${desde} order by id limit 20`)
-    .map((o: any) => ({ id: o.id, tipo: o.tipo, nivel: o.nivel, titulo: o.titulo, texto: o.texto, tarefa: o.tarefa || 0 }));
+    .map((o: any) => ({ id: o.id, tipo: o.tipo, nivel: o.nivel, titulo: o.titulo, texto: o.texto, tarefa: o.tarefa || 0, fala: o.fala || "", tom: o.tom || "" }));
   let items = await list();
   const end = Date.now() + Math.min(25, Math.max(0, esperar)) * 1000;
   while (!items.length && Date.now() < end) { await new Promise((r) => setTimeout(r, 2000)); items = await list(); }
@@ -376,7 +376,8 @@ Prazo: converta referências ("até quinta", "amanhã às 10h", "fim do dia") em
 Não duplique: se a mensagem trata de uma tarefa já aberta, use atualiza_tarefa_id com o id dela.
 Mensagens sem ação (avisos, confirmações, elogios, conversa social) entram com informativo=true. Elogios ao usuário: também reconhecimento=true.
 Ignore propaganda, newsletters, spam, mensagens automáticas e conversa trivial de grupos (não liste).
-Títulos curtos, começando com verbo, em português.`;
+Títulos curtos, começando com verbo, em português.
+Em "fala", escreva como você contaria isso em voz alta para o usuário (sem markdown, sem links, sem números de telefone).`;
 const REGISTRAR = {
   name: "registrar", description: "Registra as tarefas, avisos e temas encontrados nas mensagens.",
   input_schema: {
@@ -389,6 +390,7 @@ const REGISTRAR = {
             mensagens: { type: "array", items: { type: "integer" } }, titulo: { type: "string" }, tema: { type: "string" },
             prazo: { type: ["string", "null"] }, importancia: { type: "string", enum: ["alta", "media", "baixa"] },
             motivo: { type: "string" }, informativo: { type: "boolean" }, reconhecimento: { type: "boolean" },
+            fala: { type: "string", description: "Uma frase curta, como a Sol contaria isso em voz alta para o usuário, natural e jovem. Ex.: 'A Marina pediu no Teams o relatório de vendas até as 17h.'" },
             atualiza_tarefa_id: { type: ["integer", "null"] },
           },
         },
@@ -449,6 +451,7 @@ async function processNew() {
         values(${it.titulo}, ${src.source || "outlook"}, ${src.sender || ""}, ${it.tema}, ${due}, ${it.importancia}, ${it.motivo}, ${now},
                ${JSON.stringify(it.mensagens || [])}, ${evidence}) returning *`;
       await sql`insert into sol.themes(name,sources,needs_action,task_id,created_at) values(${it.tema}, ${fontes}, true, ${t.id}, ${now})`;
+      t.fala = String(it.fala || "").slice(0, 300);
       created.push(t);
     }
     await sql`update sol.items set processed=true where id in ${sql(items.map((i: any) => i.id))}`;
@@ -520,7 +523,7 @@ Ferramentas: ver o dia, ler as mensagens recentes, buscar nas mensagens, criar, 
 - Pesquise na internet sempre que envolver informação atual (trânsito, clima, notícias, preços, horários, endereços) ou algo que você não sabe com certeza.
 - Responder no WhatsApp: primeiro leia de volta para quem vai e o texto, e pergunte "Mando?". Só chame responder_whatsapp depois que ele confirmar (sim, manda, pode mandar). Se ele mudar o texto, confirme de novo.
 - Nunca invente mensagens, pessoas, prazos ou números. Se não encontrar, diga.
-Se o usuário parecer cansado, ansioso ou sobrecarregado, comece com a marca #apoio, acolha e ofereça aliviar a agenda. Se ele contou uma conquista ou concluiu algo, comece com #elogio e comemore em uma frase. Caso contrário, sem marca.`;
+Se a resposta trata de algo urgente ou de alta importância, comece com a marca #urgente. Se o usuário parecer cansado, ansioso ou sobrecarregado, comece com a marca #apoio, acolha e ofereça aliviar a agenda. Se ele contou uma conquista ou concluiu algo, comece com #elogio e comemore em uma frase. Caso contrário, sem marca.`;
 const TOOLS = [
   { name: "ver_dia", description: "Agenda de hoje, tarefas abertas com prazo e avisos recentes.", input_schema: { type: "object", properties: {} } },
   { name: "buscar_mensagens", description: "Busca nos emails do Outlook, chats do Teams e mensagens do WhatsApp por palavras-chave.", input_schema: { type: "object", properties: { termo: { type: "string" } }, required: ["termo"] } },
@@ -590,28 +593,72 @@ async function converse(texto: string) {
     }
   }
   const raw = String(res?.text || "").trim();
-  const humor = /^\s*#apoio/i.test(raw) ? "apoio" : /^\s*#elogio/i.test(raw) ? "elogio" : null;
-  const out = raw.replace(/^\s*#(apoio|elogio)\s*/i, "").replace(/[*_#`]/g, "").trim() || "Pronto!";
+  const humor = /^\s*#apoio/i.test(raw) ? "apoio" : /^\s*#elogio/i.test(raw) ? "elogio" : /^\s*#urgente/i.test(raw) ? "urgente" : null;
+  const out = raw.replace(/^\s*#(apoio|elogio|urgente)\s*/i, "").replace(/[*_#`]/g, "").trim() || "Pronto!";
   await sql`insert into sol.chat(role,text,at) values('sol', ${out}, ${Date.now()})`;
   return { texto: out, humor, fontes };
 }
 
-/* ================= voz neural (opcional, Azure) ================= */
-const PROS: Record<string, [string, string]> = { manha: ["+10%", "+8%"], tarde: ["+5%", "+5%"], noite: ["-3%", "+2%"], apoio: ["-5%", "+3%"], elogio: ["+12%", "+10%"] };
-async function speech(text: string, mood: string | null) {
+/* ================= voz neural gratuita (Gemini TTS), com Azure opcional ================= */
+// Voz feminina jovem; o estilo muda com a importância do assunto e o momento da conversa.
+const VOZES = ["Leda", "Aoede", "Zephyr", "Laomedeia", "Despina", "Kore", "Achernar", "Sulafat", "Vindemiatrix", "Callirrhoe", "Autonoe", "Erinome", "Pulcherrima"];
+const ESTILO: Record<string, string> = {
+  normal: "Fale em português do Brasil como uma assistente jovem, simpática e confiante, em ritmo de conversa natural e fluida, com entonação expressiva e sorriso na voz",
+  urgente: "Fale em português do Brasil como uma assistente jovem, com tom firme, atento e um pouco mais rápido, deixando claro que é importante, mas sem alarmar",
+  apoio: "Fale em português do Brasil com voz jovem, calma e carinhosa, mais devagar, acolhendo",
+  elogio: "Fale em português do Brasil com voz jovem, animada e sorridente, comemorando de verdade",
+  leve: "Fale em português do Brasil com voz jovem, tranquila e leve, sem pressa",
+};
+const TTS_MODELOS = ["gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
+function wav(pcm: Uint8Array, rate = 24000) {
+  const h = new DataView(new ArrayBuffer(44));
+  const w = (o: number, s: string) => { for (let i = 0; i < s.length; i++) h.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); h.setUint32(4, 36 + pcm.length, true); w(8, "WAVE"); w(12, "fmt "); h.setUint32(16, 16, true); h.setUint16(20, 1, true);
+  h.setUint16(22, 1, true); h.setUint32(24, rate, true); h.setUint32(28, rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true);
+  w(36, "data"); h.setUint32(40, pcm.length, true);
+  const out = new Uint8Array(44 + pcm.length); out.set(new Uint8Array(h.buffer), 0); out.set(pcm, 44); return out;
+}
+const b64 = (b: Uint8Array) => { let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); };
+const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+async function speech(text: string, mood: string | null, voz?: string): Promise<string | null> {
+  if (!text) return null;
+  const tom = mood && ESTILO[mood] ? mood : period() === "noite" ? "leve" : "normal";
+  const gem = (await chaves()).find((c) => c.p === "gemini");
+  if (gem && Number(await getS("tts_pausa_ate", 0)) < Date.now()) {
+    const voice = VOZES.includes(String(voz)) ? voz : ((await getS<string>("cfg_voz", "Leda")) || "Leda");
+    for (const m of TTS_MODELOS) {
+      try {
+        const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+          method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": gem.k }, signal: AbortSignal.timeout(8000),
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: `${ESTILO[tom]}: ${text}` }] }],
+            generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
+          }),
+        });
+        if (r.status === 429) { await setS("tts_pausa_ate", Date.now() + 30 * 60000); break; } // limite grátis: voz do Android por 30 min
+        if (!r.ok) continue;
+        const j: any = await r.json();
+        const part = (j.candidates?.[0]?.content?.parts || []).find((p: any) => p.inlineData?.data);
+        if (!part) continue;
+        const mime = String(part.inlineData.mimeType || "");
+        if (/wav/i.test(mime)) return part.inlineData.data;
+        const rate = Number(mime.match(/rate=(\d+)/)?.[1] || 24000);
+        return b64(wav(unb64(part.inlineData.data), rate));
+      } catch { /* lento: tenta o próximo */ }
+    }
+  }
   const az = await getS<any>("cfg_azure");
-  if (!az?.key || !text) return null;
-  const [rate, pitch] = PROS[mood || ""] || PROS[period()];
+  if (!az?.key) return null; // o celular usa a própria voz do Android
+  const PROS: Record<string, [string, string]> = { normal: ["+8%", "+6%"], urgente: ["+12%", "+2%"], apoio: ["-5%", "+3%"], elogio: ["+12%", "+10%"], leve: ["-2%", "+3%"] };
+  const [rate, pitch] = PROS[tom];
   const x = text.replace(/[<>&'"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", "'": "&apos;", '"': "&quot;" }[c]!));
   const r = await fetch(`https://${az.region || "eastus"}.tts.speech.microsoft.com/cognitiveservices/v1`, {
     method: "POST",
     headers: { "Ocp-Apim-Subscription-Key": az.key, "Content-Type": "application/ssml+xml", "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3", "User-Agent": "orbita-sol" },
     body: `<speak version="1.0" xml:lang="pt-BR"><voice name="${az.voz || "pt-BR-ThalitaNeural"}"><prosody rate="${rate}" pitch="${pitch}">${x}</prosody></voice></speak>`,
-  });
-  if (!r.ok) return null;
-  const b = new Uint8Array(await r.arrayBuffer());
-  let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192));
-  return btoa(s);
+  }).catch(() => null);
+  return r?.ok ? b64(new Uint8Array(await r.arrayBuffer())) : null;
 }
 
 /* ================= rotina ================= */
@@ -626,14 +673,17 @@ async function cycle(force = false) {
   if (await iaKey()) { try { novas = await processNew(); } catch (e) { log.triagemErro = (e as Error).message; if (e instanceof Limite) log.limite = true; } }
   log.novas = novas.length;
   for (const t of novas.filter((t) => t.importance === "alta")) {
-    await push({ tipo: "alerta", nivel: "alta", id: t.id, titulo: t.title, texto: `${t.sender ? t.sender + " · " : ""}${SRC[t.source]} · ${prazoLabel(t.due_at)}. ${t.reason}` });
+    await push({ tipo: "alerta", nivel: "alta", id: t.id, titulo: t.title, texto: `${t.sender ? t.sender + " · " : ""}${SRC[t.source]} · ${prazoLabel(t.due_at)}. ${t.reason}`,
+      tom: "urgente", fala: `Atenção, coisa importante. ${t.fala || `${t.sender || "Chegou"} no ${SRC[t.source]}: ${t.title}.`} O prazo é ${prazoLabel(t.due_at).toLowerCase()}. Quer que eu faça algo?` });
     await sql`update sol.tasks set alerted=true where id=${t.id}`;
   }
   const outras = novas.filter((t) => t.importance !== "alta");
-  if (outras.length) await push({ tipo: "aviso", nivel: outras.some((t) => t.importance === "media") ? "media" : "baixa", titulo: outras.length === 1 ? outras[0].title : `${outras.length} novas tarefas`, texto: outras.slice(0, 4).map((t) => `${t.title} (${prazoLabel(t.due_at)})`).join(" · ") });
+  if (outras.length) await push({ tipo: "aviso", nivel: outras.some((t) => t.importance === "media") ? "media" : "baixa", titulo: outras.length === 1 ? outras[0].title : `${outras.length} novas tarefas`, texto: outras.slice(0, 4).map((t) => `${t.title} (${prazoLabel(t.due_at)})`).join(" · "),
+    fala: outras.length === 1 ? (outras[0].fala || `Nova tarefa: ${outras[0].title}.`) : `Chegaram ${outras.length} novidades. ${outras.slice(0, 2).map((t) => t.fala || t.title).join(" ")}${outras.length > 2 ? " Quer ouvir o resto?" : ""}` });
   // lembra 1 hora antes do prazo (e atrasadas, uma vez)
   for (const t of await sql`select * from sol.tasks where status='aberta' and reminded=false and due_at is not null and due_at <= ${Date.now() + HOUR}`) {
-    await push({ tipo: t.importance === "alta" ? "alerta" : "aviso", nivel: t.importance, id: t.id, titulo: t.due_at < Date.now() ? `Atrasada: ${t.title}` : `Prazo às ${hm(t.due_at)}: ${t.title}`, texto: `${t.sender ? t.sender + " · " : ""}${t.reason || ""}` });
+    await push({ tipo: t.importance === "alta" ? "alerta" : "aviso", nivel: t.importance, id: t.id, titulo: t.due_at < Date.now() ? `Atrasada: ${t.title}` : `Prazo às ${hm(t.due_at)}: ${t.title}`, texto: `${t.sender ? t.sender + " · " : ""}${t.reason || ""}`,
+      tom: t.importance === "alta" ? "urgente" : "normal", fala: t.due_at < Date.now() ? `Lembrete: ${t.title} já passou do prazo. Faço algo, adio ou marco como feito?` : `Lembrete: ${t.title} vence às ${hm(t.due_at)}. Bora?` });
     await sql`update sol.tasks set reminded=true where id=${t.id}`;
   }
   await setS("proxima_leitura", t0 + 10 * 60000);
@@ -649,12 +699,12 @@ async function tick() {
         await setS("bomdia_em", key);
         const ev = await sql`select * from sol.events where start_at>=${today} and start_at<${today + DAY} order by start_at`;
         const hoje = await acoes.abertosHoje(); const altas = hoje.filter((t: any) => t.importancia === "alta").length;
-        await push({ tipo: "bomdia", nivel: "baixa", titulo: "Bom dia! Seu dia está organizado", texto: `${hoje.length} entregas com prazo hoje${altas ? `, ${altas} de alta importância` : ""} e ${ev.length} compromissos${ev[0] ? `. Primeiro: ${hm(ev[0].start_at)} ${ev[0].subject}` : ""}.` });
+        await push({ tipo: "bomdia", nivel: "baixa", tom: "normal", titulo: "Bom dia! Seu dia está organizado", texto: `${hoje.length} entregas com prazo hoje${altas ? `, ${altas} de alta importância` : ""} e ${ev.length} compromissos${ev[0] ? `. Primeiro: ${hm(ev[0].start_at)} ${ev[0].subject}` : ""}.` });
       }
       if (now >= atTime(today, "17:30") && (await getS("fechamento_em")) !== key) {
         await setS("fechamento_em", key);
         const ab = await acoes.abertosHoje();
-        await push({ tipo: "fechamento", nivel: ab.length ? "media" : "baixa", titulo: "Fechamento do dia", texto: ab.length ? `Ficou ${ab.length === 1 ? "1 item" : ab.length + " itens"} de hoje: ${ab.slice(0, 4).map((t: any) => t.titulo).join("; ")}. Fazer agora ou deixar para amanhã?` : "Tudo que tinha prazo hoje foi feito. Que dia!" });
+        await push({ tipo: "fechamento", nivel: ab.length ? "media" : "baixa", tom: "leve", titulo: "Fechamento do dia", texto: ab.length ? `Ficou ${ab.length === 1 ? "1 item" : ab.length + " itens"} de hoje: ${ab.slice(0, 4).map((t: any) => t.titulo).join("; ")}. Fazer agora ou deixar para amanhã?` : "Tudo que tinha prazo hoje foi feito. Que dia!" });
       }
     }
   }
@@ -799,7 +849,14 @@ on("POST", "/api/app/sol", "app", async ({ body }) => {
   const texto = String(body.texto || "").trim().slice(0, 2000);
   if (!texto) fail(400, "texto vazio");
   const r = await converse(texto);
-  return { ...r, audio: body.audio === false ? null : await speech(r.texto, r.humor) };
+  return { ...r, audio: body.audio === false ? null : await speech(r.texto, r.humor, body.voz) };
+});
+// Recado falado (fone/carro): devolve a voz e guarda na conversa, para ele poder responder em seguida
+on("POST", "/api/app/falar", "app", async ({ body }) => {
+  const texto = String(body.texto || "").trim().slice(0, 600);
+  if (!texto) fail(400, "texto vazio");
+  if (body.registrar !== false) await sql`insert into sol.chat(role,text,at) values('sol', ${texto}, ${Date.now()})`;
+  return { audio: await speech(texto, String(body.tom || "") || null, body.voz) };
 });
 // WhatsApp: o app Android manda as mensagens que chegam nas notificações
 on("POST", "/api/app/whatsapp", "app", async ({ body }) => {

@@ -19,6 +19,13 @@ object Audio {
 
     private fun am(c: Context) = c.getSystemService(AudioManager::class.java)
 
+    /** Há fone (com fio ou Bluetooth) ou som do carro conectado? */
+    fun foneConectado(c: Context): Boolean = runCatching {
+        val tipos = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET, 26 /* BLE_HEADSET */, 27 /* BLE_SPEAKER */)
+        am(c).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in tipos }
+    }.getOrDefault(false)
+
     /** Atributos para a voz da Sol: no Bluetooth vai pelo canal de chamada (fone/carro), senão pelo de assistente. */
     fun atributos(): AudioAttributes = AudioAttributes.Builder()
         .setUsage(if (noFone) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_ASSISTANT)

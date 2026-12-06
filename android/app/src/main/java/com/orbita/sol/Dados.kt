@@ -17,12 +17,12 @@ object Prefs {
     private fun sp(c: Context) = c.getSharedPreferences("sol", Context.MODE_PRIVATE)
     fun server(c: Context) = sp(c).getString("server", "")!!.trim().trimEnd('/')
     fun token(c: Context) = sp(c).getString("token", "")!!.trim()
-    fun wakePhrase(c: Context) = sp(c).getString("frase", "Ei, Sol")!!
+    fun wakePhrase(c: Context) = sp(c).getString("frase", "Me escuta, Sol")!!
     fun wakeOn(c: Context) = sp(c).getBoolean("wakeOn", true)
     fun lastAviso(c: Context) = sp(c).getLong("ultimoAviso", -1L)
     fun save(c: Context, server: String, token: String) =
         sp(c).edit().putString("server", server.trim().trimEnd('/')).putString("token", token.trim()).putLong("ultimoAviso", -1L).apply()
-    fun setPhrase(c: Context, frase: String) = sp(c).edit().putString("frase", frase.trim().ifBlank { "Ei, Sol" }).apply()
+    fun setPhrase(c: Context, frase: String) = sp(c).edit().putString("frase", frase.trim().ifBlank { "Me escuta, Sol" }).apply()
     fun setWakeOn(c: Context, on: Boolean) = sp(c).edit().putBoolean("wakeOn", on).apply()
     fun setLastAviso(c: Context, id: Long) = sp(c).edit().putLong("ultimoAviso", id).apply()
     fun ocultarGrupos(c: Context) = sp(c).getBoolean("ocultarGrupos", false)
@@ -31,6 +31,14 @@ object Prefs {
     fun setUsarFone(c: Context, on: Boolean) = sp(c).edit().putBoolean("usarFone", on).apply()
     fun conversaContinua(c: Context) = sp(c).getBoolean("continua", true)
     fun setConversaContinua(c: Context, on: Boolean) = sp(c).edit().putBoolean("continua", on).apply()
+    fun falarRecados(c: Context) = sp(c).getBoolean("falarRecados", true)
+    fun setFalarRecados(c: Context, on: Boolean) = sp(c).edit().putBoolean("falarRecados", on).apply()
+    fun falarWhats(c: Context) = sp(c).getBoolean("falarWhats", true)
+    fun setFalarWhats(c: Context, on: Boolean) = sp(c).edit().putBoolean("falarWhats", on).apply()
+    fun voz(c: Context) = sp(c).getString("voz", "Leda")!!
+    fun setVoz(c: Context, v: String) = sp(c).edit().putString("voz", v).apply()
+    val VOZES = listOf("Leda" to "Jovem e leve", "Aoede" to "Descontraída", "Zephyr" to "Brilhante", "Laomedeia" to "Animada",
+        "Despina" to "Suave", "Kore" to "Firme", "Achernar" to "Doce", "Sulafat" to "Calorosa")
     fun configured(c: Context) = server(c).startsWith("http") && token(c).isNotEmpty()
 }
 
@@ -62,6 +70,16 @@ class Api(private val ctx: Context) {
 
     suspend fun get(path: String): String = withContext(Dispatchers.IO) { call(path, null) }
     suspend fun post(path: String, body: JSONObject = JSONObject()): String = withContext(Dispatchers.IO) { call(path, body) }
+
+    /** Chamada com tempo máximo (para a voz não deixar a Sol muda esperando). */
+    suspend fun postRapido(path: String, body: JSONObject, segundos: Long): String? = withContext(Dispatchers.IO) {
+        if (!Prefs.configured(ctx)) return@withContext null
+        runCatching {
+            val req = Request.Builder().url(Prefs.server(ctx) + path).header("Authorization", "Bearer " + Prefs.token(ctx))
+                .post(body.toString().toRequestBody(JSON_TYPE)).build()
+            http.newBuilder().callTimeout(segundos, TimeUnit.SECONDS).build().newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
+        }.getOrNull()
+    }
 
     suspend fun hoje(): Hoje = Hoje.parse(JSONObject(get("/api/app/hoje")))
     suspend fun conversa(): List<Msg> {
