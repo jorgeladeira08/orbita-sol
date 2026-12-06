@@ -534,6 +534,17 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                 }) { Text("Permitir leitura das notificações") }
             }
             item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Silenciar grupos pela Sol: leio as mensagens dos grupos e tiro a notificação da tela", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Ink)
+                    var ocultar by remember { mutableStateOf(Prefs.ocultarGrupos(ctx)) }
+                    Switch(checked = ocultar, onCheckedChange = { ocultar = it; Prefs.setOcultarGrupos(ctx, it) })
+                }
+            }
+            item {
+                Text("Grupo silenciado no WhatsApp não gera notificação, e aí eu não tenho o que ler. Para eu ler um grupo sem ele te incomodar: 1) no WhatsApp, abra o grupo › Notificações › desative \"Silenciar\" e escolha \"Todas as mensagens\" (não \"Destaques\"); 2) em WhatsApp › Configurações › Notificações › Grupos, coloque Tom = Nenhum e Vibrar = Desativado; 3) ligue a chave acima.",
+                    fontSize = 13.sp, color = Mut)
+            }
+            item {
                 Text("Se o Android disser que é uma \"configuração restrita\": abra Configurações › Apps › Sol, toque nos três pontinhos (⋮) › Permitir configurações restritas, e volte aqui. Não conecto aparelho ao WhatsApp, então não há risco de bloqueio. Mensagens que você lê antes da notificação aparecer, ou conversas silenciadas, não chegam até mim.",
                     fontSize = 13.sp, color = Mut)
             }

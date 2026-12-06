@@ -34,6 +34,7 @@ class WhatsAppListener : NotificationListenerService() {
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val novas = JSONArray()
         val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+        val ehGrupo = style?.isGroupConversation == true
         if (style != null && style.messages.isNotEmpty()) {
             val grupo = if (style.isGroupConversation) style.conversationTitle?.toString() else null
             for (m in style.messages) {
@@ -47,6 +48,15 @@ class WhatsAppListener : NotificationListenerService() {
             add(novas, titulo, texto, sbn.postTime, null)
         }
         if (novas.length() > 0) { Fila.add(this, novas); Fila.enviar(this) }
+        // "Silenciar grupos pela Sol": li a mensagem, então tiro a notificação da tela (o grupo fica como silenciado para você)
+        if (ehGrupo && Prefs.ocultarGrupos(this)) {
+            runCatching { cancelNotification(sbn.key) }
+            runCatching {
+                val restantes = activeNotifications.filter { it.packageName == sbn.packageName }
+                if (restantes.isNotEmpty() && restantes.all { it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 })
+                    restantes.forEach { cancelNotification(it.key) }
+            }
+        }
     }
 
     private fun add(out: JSONArray, de: String, texto: String?, quando: Long, grupo: String?) {

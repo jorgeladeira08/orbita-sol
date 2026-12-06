@@ -25,6 +25,8 @@ object Prefs {
     fun setPhrase(c: Context, frase: String) = sp(c).edit().putString("frase", frase.trim().ifBlank { "Ei, Sol" }).apply()
     fun setWakeOn(c: Context, on: Boolean) = sp(c).edit().putBoolean("wakeOn", on).apply()
     fun setLastAviso(c: Context, id: Long) = sp(c).edit().putLong("ultimoAviso", id).apply()
+    fun ocultarGrupos(c: Context) = sp(c).getBoolean("ocultarGrupos", false)
+    fun setOcultarGrupos(c: Context, on: Boolean) = sp(c).edit().putBoolean("ocultarGrupos", on).apply()
     fun configured(c: Context) = server(c).startsWith("http") && token(c).isNotEmpty()
 }
 
