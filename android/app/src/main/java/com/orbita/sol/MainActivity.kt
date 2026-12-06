@@ -549,8 +549,11 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                 var gravando by remember { mutableStateOf(false) }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (cad) "Sua voz está cadastrada. A Sol só acorda quando é você que diz \"${Prefs.wakePhrase(ctx)}\"."
-                        else "Cadastre sua voz para a Sol não acordar com outras pessoas, rádio ou vídeos. Leva 30 segundos, num lugar silencioso.",
+                        else "Cadastre sua voz para a Sol não acordar com outras pessoas, rádio ou vídeos. É só tocar no botão e ler um texto curto em voz alta (uns 15 segundos).",
                         fontSize = 14.sp, color = if (cad) Ok else Ink)
+                    if (gravando) Box(Modifier.fillMaxWidth().background(Color(0xFFFFF4D6), RoundedCornerShape(12.dp)).padding(14.dp)) {
+                        Text("“${VozDono.textoParaLer(ctx)}”", fontSize = 18.sp, color = Ink, fontWeight = FontWeight.Medium)
+                    }
                     if (prog.isNotEmpty()) Text(prog, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Indigo)
                     Button(enabled = !gravando, onClick = {
                         if (!granted(Manifest.permission.RECORD_AUDIO)) { perms.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); return@Button }
@@ -560,12 +563,12 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                             delay(600)
                             val ok = runCatching { VozDono.cadastrar(ctx) { m -> runOnUiThread { prog = m } } }.getOrElse { prog = "Não deu: ${it.message}"; false }
                             if (ok) { prog = "Pronto! Agora eu reconheço a sua voz."; cad = true; ativa = true }
-                            else if (!prog.startsWith("Não deu")) prog = "Não consegui ouvir todas as vezes. Tente de novo, falando perto do celular."
+                            else if (!prog.startsWith("Não deu")) prog = "Não ouvi o suficiente. Toque de novo e leia o texto inteiro em voz alta, perto do celular."
                             gravando = false
                             SolService.send(ctx, SolService.RETOMAR)
                             SolService.send(ctx, SolService.RECARREGAR)
                         }
-                    }, colors = ButtonDefaults.buttonColors(containerColor = Indigo)) { Text(if (cad) "Cadastrar de novo" else "Cadastrar minha voz") }
+                    }, colors = ButtonDefaults.buttonColors(containerColor = Indigo)) { Text(if (gravando) "Ouvindo… leia o texto acima" else if (cad) "Cadastrar de novo" else "Cadastrar minha voz") }
                     if (cad) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Só atender a minha voz", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Ink)

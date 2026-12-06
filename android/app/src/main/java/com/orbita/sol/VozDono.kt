@@ -14,8 +14,6 @@ import org.vosk.SpeakerModel
 import org.vosk.android.RecognitionListener
 import org.vosk.android.SpeechService
 import java.io.File
-import java.text.Normalizer
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import kotlin.coroutines.resume
@@ -28,13 +26,12 @@ import kotlin.math.sqrt
  */
 object VozDono {
     private const val URL = "https://alphacephei.com/vosk/models/vosk-model-spk-0.4.zip"
-    const val AMOSTRAS = 5
     @Volatile private var modelo: SpeakerModel? = null
 
     private fun root(c: Context) = File(c.filesDir, "vosk-spk")
     private fun dir(c: Context): File? =
         root(c).listFiles()?.firstOrNull { File(it, "final.ext.raw").exists() || File(it, "mfcc.conf").exists() }
-            ?: root(c).takeIf { File(it, "mfcc.conf").exists() }
+            ?: root(c).takeIf { File(it, "mfcc.conf").exists() || File(it, "final.ext.raw").exists() }
     private fun sp(c: Context) = c.getSharedPreferences("sol_voz", Context.MODE_PRIVATE)
 
     fun cadastrada(c: Context) = sp(c).getString("perfil", null) != null
@@ -54,6 +51,7 @@ object VozDono {
                     if (!r.isSuccessful) throw IllegalStateException("download falhou (${r.code})")
                     tmp.outputStream().use { o -> r.body!!.byteStream().copyTo(o) }
                 }
+            if (tmp.length() < 1_000_000) throw IllegalStateException("download veio incompleto")
             val dest = root(c).apply { deleteRecursively(); mkdirs() }
             ZipInputStream(tmp.inputStream()).use { zip ->
                 var e = zip.nextEntry
@@ -66,12 +64,9 @@ object VozDono {
             }
             tmp.delete()
         }
-        val d = dir(c) ?: throw IllegalStateException("modelo de voz incompleto")
+        val d = dir(c) ?: run { root(c).deleteRecursively(); throw IllegalStateException("arquivo do reconhecedor veio incompleto") }
         SpeakerModel(d.absolutePath).also { modelo = it }
     }
-
-    private fun norm(s: String) = Normalizer.normalize(s.lowercase(Locale("pt", "BR")), Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}"), "").replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
 
     private fun vetor(a: JSONArray?): FloatArray? {
         if (a == null || a.length() == 0) return null
@@ -81,43 +76,52 @@ object VozDono {
     }
     private fun cos(a: FloatArray, b: FloatArray): Float { var s = 0f; for (i in a.indices) s += a[i] * b[i]; return s }
 
-    /** Grava a impressão da sua voz: você diz a frase de chamada [AMOSTRAS] vezes. */
+    /** Texto que você lê em voz alta no cadastro (qualquer fala serve; o texto só ajuda a falar naturalmente). */
+    fun textoParaLer(c: Context) = "${Prefs.wakePhrase(c)}. Hoje eu quero organizar o meu dia. " +
+        "Lê os meus emails, me lembra das reuniões e responde as mensagens importantes. " +
+        "${Prefs.wakePhrase(c)}, como está o trânsito para casa?"
+
+    /**
+     * Cadastro simples: você lê o texto da tela em voz alta, uma vez (uns 15 segundos).
+     * Cada trecho falado vira uma amostra da sua voz; com 3 ou mais, o perfil fica pronto.
+     */
     suspend fun cadastrar(c: Context, progresso: (String) -> Unit): Boolean {
-        val voz = VoskModel.load(c) { progresso(it) } ?: return false
-        val spk = carregar(c) { progresso(it) } ?: return false
-        val frase = norm(Prefs.wakePhrase(c))
+        val voz = runCatching { VoskModel.load(c) { progresso(it) } }.getOrElse { throw IllegalStateException("não consegui baixar o reconhecimento de voz (${it.message}). Confira a internet e tente de novo.") }
+            ?: return false
+        val spk = runCatching { carregar(c) { progresso(it) } }.getOrElse {
+            root(c).deleteRecursively() // download incompleto: apaga para baixar de novo na próxima
+            throw IllegalStateException("não consegui baixar o reconhecedor de voz (${it.message}). Confira a internet e tente de novo.")
+        } ?: return false
         val amostras = mutableListOf<FloatArray>()
-        progresso("Diga \"${Prefs.wakePhrase(c)}\" (1 de $AMOSTRAS)")
-        val rec = Recognizer(voz, 16000.0f, "[\"$frase\", \"[unk]\"]").apply { setSpeakerModel(spk) }
+        progresso("Pode ler em voz alta, no seu jeito normal 🎙️")
+        val rec = Recognizer(voz, 16000.0f, spk)
         val svc = SpeechService(rec, 16000.0f)
-        val ok = withTimeoutOrNull(90_000) {
-            suspendCancellableCoroutine { cont ->
+        fun pegar(h: String?) {
+            val j = runCatching { JSONObject(h ?: "{}") }.getOrNull() ?: return
+            if (j.optInt("spk_frames", 0) < 80) return // trecho curto demais (menos de ~1 segundo de fala)
+            val v = vetor(j.optJSONArray("spk")) ?: return
+            amostras += v
+            progresso(if (amostras.size < 3) "Ótimo, continue lendo… (${amostras.size} de 3)" else "Perfeito! Pode parar. Salvando…")
+        }
+        withTimeoutOrNull(40_000) {
+            suspendCancellableCoroutine<Unit> { cont ->
                 svc.startListening(object : RecognitionListener {
                     override fun onPartialResult(h: String?) {}
-                    override fun onFinalResult(h: String?) {}
-                    override fun onError(e: Exception?) { if (cont.isActive) cont.resume(false) }
-                    override fun onTimeout() {}
-                    override fun onResult(h: String?) {
-                        val j = runCatching { JSONObject(h ?: "{}") }.getOrNull() ?: return
-                        if (!norm(j.optString("text")).contains(frase)) return
-                        val v = vetor(j.optJSONArray("spk")) ?: return
-                        amostras += v
-                        if (amostras.size >= AMOSTRAS) { if (cont.isActive) cont.resume(true) }
-                        else progresso("Boa! De novo: \"${Prefs.wakePhrase(c)}\" (${amostras.size + 1} de $AMOSTRAS)")
-                    }
+                    override fun onResult(h: String?) { pegar(h); if (amostras.size >= 3 && cont.isActive) cont.resume(Unit) }
+                    override fun onFinalResult(h: String?) { pegar(h); if (cont.isActive) cont.resume(Unit) }
+                    override fun onError(e: Exception?) { if (cont.isActive) cont.resume(Unit) }
+                    override fun onTimeout() { if (cont.isActive) cont.resume(Unit) }
                 })
                 cont.invokeOnCancellation { runCatching { svc.stop() } }
             }
-        } ?: false
+        }
         runCatching { svc.stop(); svc.shutdown() }
         runCatching { rec.close() }
-        if (!ok || amostras.size < AMOSTRAS) return false
-        // perfil = média das amostras; limite calibrado pela variação da sua própria voz
+        if (amostras.size < 2) return false
         val media = FloatArray(amostras[0].size) { i -> amostras.sumOf { it[i].toDouble() }.toFloat() / amostras.size }
         val n = sqrt(media.fold(0f) { s, x -> s + x * x })
         val perfil = FloatArray(media.size) { media[it] / n }
-        val pior = amostras.minOf { cos(it, perfil) }
-        sp(c).edit().putString("perfil", perfil.joinToString(",")).putFloat("limite", pior).putBoolean("ativa", true).apply()
+        sp(c).edit().putString("perfil", perfil.joinToString(",")).putBoolean("ativa", true).apply()
         return true
     }
 
@@ -127,8 +131,13 @@ object VozDono {
         val perfil = sp(c).getString("perfil", null)?.split(",")?.mapNotNull { it.toFloatOrNull() }?.toFloatArray() ?: return true
         val v = vetor(resultado.optJSONArray("spk")) ?: return false
         if (v.size != perfil.size) return false
-        val base = sp(c).getFloat("limite", 0.6f)
-        val folga = when (rigor(c)) { 0 -> 0.15f; 2 -> 0.02f; else -> 0.08f }
-        return cos(v, perfil) >= (base - folga).coerceIn(0.25f, 0.85f)
+        val sim = cos(v, perfil)
+        val limite = when (rigor(c)) { 0 -> 0.28f; 2 -> 0.50f; else -> 0.38f }
+        if (sim < limite) return false
+        // aprende aos poucos com o seu jeito de chamar no dia a dia (carro, fone, cansado…)
+        val novo = FloatArray(perfil.size) { perfil[it] * 0.9f + v[it] * 0.1f }
+        val n = sqrt(novo.fold(0f) { s, x -> s + x * x })
+        sp(c).edit().putString("perfil", FloatArray(novo.size) { novo[it] / n }.joinToString(",")).apply()
+        return true
     }
 }

@@ -509,7 +509,8 @@ Agora é ${weekday(Date.now())}, ${isoLocal()}. Seu tom neste horário: ${HUMOR[
 
 Jeito de ser:
 - Fiel escudeira: confiante, elegante, bem-humorada na medida (uma tirada leve de vez em quando, nunca piada longa), sempre um passo à frente.
-- Trate o usuário pelo primeiro nome${nome ? ` (${nome.split(" ")[0]})` : ""}, sem formalidade excessiva. Português do Brasil natural.
+- NUNCA comece com saudação ou cumprimento (oi, olá, bom dia, boa tarde, boa noite, e aí, pois não, claro, certo): vá direto à resposta, como numa conversa que já está rolando.
+- Use o primeiro nome${nome ? ` (${nome.split(" ")[0]})` : ""} só de vez em quando, no meio da frase, e nunca no começo. Português do Brasil natural.
 - Proativa: ao responder, se perceber algo relevante (um prazo próximo, uma reunião em seguida, uma mensagem importante), mencione em uma frase.
 - Execute primeiro, comente depois: quando o pedido for claro, use as ferramentas e confirme em uma frase curta ("Feito.", "Pronto, anotado para sexta às 10.").
 
@@ -594,7 +595,8 @@ async function converse(texto: string) {
   }
   const raw = String(res?.text || "").trim();
   const humor = /^\s*#apoio/i.test(raw) ? "apoio" : /^\s*#elogio/i.test(raw) ? "elogio" : /^\s*#urgente/i.test(raw) ? "urgente" : null;
-  const out = raw.replace(/^\s*#(apoio|elogio|urgente)\s*/i, "").replace(/[*_#`]/g, "").trim() || "Pronto!";
+  const out = raw.replace(/^\s*#(apoio|elogio|urgente)\s*/i, "")
+    .replace(/^\s*((oi|olá|ola|opa|e aí|e ai|bom dia|boa tarde|boa noite|pois não|pois nao|claro|certo|tudo bem)[^.!?\n]{0,25}[,.!]\s*)+(?=\S{2})/i, "").replace(/[*_#`]/g, "").trim() || "Pronto!";
   await sql`insert into sol.chat(role,text,at) values('sol', ${out}, ${Date.now()})`;
   return { texto: out, humor, fontes };
 }
@@ -603,11 +605,11 @@ async function converse(texto: string) {
 // Voz feminina jovem; o estilo muda com a importância do assunto e o momento da conversa.
 const VOZES = ["Leda", "Aoede", "Zephyr", "Laomedeia", "Despina", "Kore", "Achernar", "Sulafat", "Vindemiatrix", "Callirrhoe", "Autonoe", "Erinome", "Pulcherrima"];
 const ESTILO: Record<string, string> = {
-  normal: "Fale em português do Brasil como uma assistente jovem, simpática e confiante, em ritmo de conversa natural e fluida, com entonação expressiva e sorriso na voz",
-  urgente: "Fale em português do Brasil como uma assistente jovem, com tom firme, atento e um pouco mais rápido, deixando claro que é importante, mas sem alarmar",
-  apoio: "Fale em português do Brasil com voz jovem, calma e carinhosa, mais devagar, acolhendo",
-  elogio: "Fale em português do Brasil com voz jovem, animada e sorridente, comemorando de verdade",
-  leve: "Fale em português do Brasil com voz jovem, tranquila e leve, sem pressa",
+  normal: "Diga de forma jovem, simpática e natural, em ritmo de conversa",
+  urgente: "Diga de forma jovem, firme e um pouco mais rápida, mostrando que é importante",
+  apoio: "Diga de forma jovem, calma e carinhosa, mais devagar",
+  elogio: "Diga de forma jovem, animada e sorridente",
+  leve: "Diga de forma jovem, tranquila e leve",
 };
 const TTS_MODELOS = ["gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
 function wav(pcm: Uint8Array, rate = 24000) {
