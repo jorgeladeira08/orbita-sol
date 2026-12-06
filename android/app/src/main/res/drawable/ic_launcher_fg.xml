@@ -1,7 +1,45 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFFFFFF" android:pathData="M54,30a24,24 0,1 0,0.001 0z"/>
-    <path android:fillColor="#FFFFC42E" android:pathData="M54,36a18,18 0,1 0,0.001 0z"/>
-    <path android:fillColor="#FF1F2150" android:pathData="M47,50a2.5,2.5 0,1 0,0.001 0zM61,50a2.5,2.5 0,1 0,0.001 0z"/>
-    <path android:strokeColor="#FF1F2150" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M46,59q8,8 16,0"/>
+    <!-- brilho em volta do sol -->
+    <path android:pathData="M20.00,54.00 a34,34 0 1,0 68.00,0 a34,34 0 1,0 -68.00,0">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="54" android:gradientRadius="34"><item android:offset="0" android:color="#8CFFB347"/><item android:offset="0.6" android:color="#2EFF7A3D"/><item android:offset="1" android:color="#00FF7A3D"/></gradient>
+        </aapt:attr>
+    </path>
+    <!-- raios -->
+    <path android:pathData="M74.77,59.56 L80.56,61.12 M69.20,69.20 L71.68,71.68 M59.56,74.77 L61.12,80.56 M48.44,74.77 L47.53,78.15 M38.80,69.20 L34.55,73.45 M33.23,59.56 L29.85,60.47 M33.23,48.44 L27.44,46.88 M38.80,38.80 L36.32,36.32 M48.44,33.23 L46.88,27.44 M59.56,33.23 L60.47,29.85 M69.20,38.80 L73.45,34.55 M74.77,48.44 L78.15,47.53" android:strokeWidth="3" android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="54" android:gradientRadius="28"><item android:offset="0.7" android:color="#FFFFD24A"/><item android:offset="1" android:color="#FFFF8A3D"/></gradient>
+        </aapt:attr>
+    </path>
+    <!-- metade de trás da órbita -->
+    <group android:rotation="-18" android:pivotX="54" android:pivotY="54">
+        <path android:pathData="M24,54 A30,10.5 0 0,1 84,54" android:strokeWidth="2.4" android:strokeLineCap="round" android:strokeAlpha="0.55">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="24" android:startY="54" android:endX="84" android:endY="54"><item android:offset="0" android:color="#FF9FE8FF"/><item android:offset="0.5" android:color="#FFFFFFFF"/><item android:offset="1" android:color="#FFFFD9A8"/></gradient>
+            </aapt:attr>
+        </path>
+    </group>
+    <!-- o sol -->
+    <path android:pathData="M37.50,54.00 a16.5,16.5 0 1,0 33.00,0 a16.5,16.5 0 1,0 -33.00,0">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="48" android:centerY="47" android:gradientRadius="22"><item android:offset="0" android:color="#FFFFF6C2"/><item android:offset="0.45" android:color="#FFFFC93A"/><item android:offset="1" android:color="#FFFF5F2E"/></gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M46.5,46.5 a10,10 0 0,1 9,-4.2" android:strokeColor="#A6FFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round"/>
+    <!-- metade da frente da órbita e o planeta -->
+    <group android:rotation="-18" android:pivotX="54" android:pivotY="54">
+        <path android:pathData="M24,54 A30,10.5 0 0,0 84,54" android:strokeWidth="2.6" android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="24" android:startY="54" android:endX="84" android:endY="54"><item android:offset="0" android:color="#FF9FE8FF"/><item android:offset="0.5" android:color="#FFFFFFFF"/><item android:offset="1" android:color="#FFFFD9A8"/></gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M76.90,57.60 a3.6,3.6 0 1,0 7.20,0 a3.6,3.6 0 1,0 -7.20,0">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial" android:centerX="80.5" android:centerY="55.5" android:gradientRadius="4.5"><item android:offset="0" android:color="#FFE6FBFF"/><item android:offset="1" android:color="#FF38C6F4"/></gradient>
+            </aapt:attr>
+        </path>
+    </group>
+    <!-- brilhinho -->
+    <path android:fillColor="#E6FFFFFF" android:pathData="M33,35 l1.1,2.9 2.9,1.1 -2.9,1.1 -1.1,2.9 -1.1,-2.9 -2.9,-1.1 2.9,-1.1z"/>
 </vector>

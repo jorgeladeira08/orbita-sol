@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <defs>
+    <radialGradient id="ceu" cx="54" cy="38" r="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4D3FC0"/><stop offset="0.55" stop-color="#2A2470"/><stop offset="1" stop-color="#14143A"/>
+    </radialGradient>
+    <radialGradient id="halo" cx="54" cy="54" r="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFB347" stop-opacity="0.55"/><stop offset="0.6" stop-color="#FF7A3D" stop-opacity="0.18"/><stop offset="1" stop-color="#FF7A3D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sol" cx="48" cy="47" r="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF6C2"/><stop offset="0.45" stop-color="#FFC93A"/><stop offset="1" stop-color="#FF5F2E"/>
+    </radialGradient>
+    <linearGradient id="anel" x1="24" y1="54" x2="84" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9FE8FF"/><stop offset="0.5" stop-color="#FFFFFF"/><stop offset="1" stop-color="#FFD9A8"/>
+    </linearGradient>
+    <radialGradient id="planeta" cx="80.5" cy="55.5" r="4.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E6FBFF"/><stop offset="1" stop-color="#38C6F4"/>
+    </radialGradient>
+    <radialGradient id="raio" cx="54" cy="54" r="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0.7" stop-color="#FFD24A"/><stop offset="1" stop-color="#FF8A3D"/>
+    </radialGradient>
+  </defs>
+  <rect width="108" height="108" fill="url(#ceu)"/>
+  <g fill="#FFFFFF">
+    <circle cx="27" cy="30" r="0.9" opacity="0.7"/><circle cx="80" cy="26" r="0.7" opacity="0.55"/>
+    <circle cx="33" cy="80" r="0.6" opacity="0.45"/><circle cx="84" cy="78" r="0.8" opacity="0.5"/>
+    <circle cx="70" cy="20" r="0.5" opacity="0.5"/>
+  </g>
+  <circle cx="54" cy="54" r="34" fill="url(#halo)"/>
+  <path d="M74.77,59.56 L80.56,61.12 M69.20,69.20 L71.68,71.68 M59.56,74.77 L61.12,80.56 M48.44,74.77 L47.53,78.15 M38.80,69.20 L34.55,73.45 M33.23,59.56 L29.85,60.47 M33.23,48.44 L27.44,46.88 M38.80,38.80 L36.32,36.32 M48.44,33.23 L46.88,27.44 M59.56,33.23 L60.47,29.85 M69.20,38.80 L73.45,34.55 M74.77,48.44 L78.15,47.53" stroke="url(#raio)" stroke-width="3" stroke-linecap="round" fill="none"/>
+  <g transform="rotate(-18 54 54)">
+    <path d="M24,54 A30,10.5 0 0,1 84,54" fill="none" stroke="url(#anel)" stroke-width="2.4" stroke-linecap="round" opacity="0.55"/>
+  </g>
+  <circle cx="54" cy="54" r="16.5" fill="url(#sol)"/>
+  <path d="M46.5,46.5 a10,10 0 0,1 9,-4.2" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" opacity="0.65"/>
+  <g transform="rotate(-18 54 54)">
+    <path d="M24,54 A30,10.5 0 0,0 84,54" fill="none" stroke="url(#anel)" stroke-width="2.6" stroke-linecap="round"/>
+    <circle cx="80.5" cy="57.6" r="3.6" fill="url(#planeta)"/>
+  </g>
+  <path d="M33,35 l1.1,2.9 2.9,1.1 -2.9,1.1 -1.1,2.9 -1.1,-2.9 -2.9,-1.1 2.9,-1.1z" fill="#FFFFFF" opacity="0.9"/>
+</svg>

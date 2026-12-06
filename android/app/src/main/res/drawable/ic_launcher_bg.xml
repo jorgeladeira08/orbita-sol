@@ -1,4 +1,14 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFFF5A36" android:pathData="M0,0h108v108h-108z"/>
+    <!-- céu noturno em degradê -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="38" android:gradientRadius="82"><item android:offset="0" android:color="#FF4D3FC0"/><item android:offset="0.55" android:color="#FF2A2470"/><item android:offset="1" android:color="#FF14143A"/></gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#B3FFFFFF" android:pathData="M26.10,30.00 a0.9,0.9 0 1,0 1.80,0 a0.9,0.9 0 1,0 -1.80,0"/>
+    <path android:fillColor="#8CFFFFFF" android:pathData="M79.30,26.00 a0.7,0.7 0 1,0 1.40,0 a0.7,0.7 0 1,0 -1.40,0"/>
+    <path android:fillColor="#73FFFFFF" android:pathData="M32.40,80.00 a0.6,0.6 0 1,0 1.20,0 a0.6,0.6 0 1,0 -1.20,0"/>
+    <path android:fillColor="#80FFFFFF" android:pathData="M83.20,78.00 a0.8,0.8 0 1,0 1.60,0 a0.8,0.8 0 1,0 -1.60,0"/>
+    <path android:fillColor="#80FFFFFF" android:pathData="M69.50,20.00 a0.5,0.5 0 1,0 1.00,0 a0.5,0.5 0 1,0 -1.00,0"/>
 </vector>
