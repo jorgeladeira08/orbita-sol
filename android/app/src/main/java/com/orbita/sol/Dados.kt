@@ -39,6 +39,8 @@ object Prefs {
     fun setVoz(c: Context, v: String) = sp(c).edit().putString("voz", v).apply()
     val VOZES = listOf("Leda" to "Jovem e leve", "Aoede" to "Descontraída", "Zephyr" to "Brilhante", "Laomedeia" to "Animada",
         "Despina" to "Suave", "Kore" to "Firme", "Achernar" to "Doce", "Sulafat" to "Calorosa")
+    fun lerMicrosoft(c: Context) = sp(c).getBoolean("lerMicrosoft", true)
+    fun setLerMicrosoft(c: Context, on: Boolean) = sp(c).edit().putBoolean("lerMicrosoft", on).apply()
     fun configured(c: Context) = server(c).startsWith("http") && token(c).isNotEmpty()
 }
 

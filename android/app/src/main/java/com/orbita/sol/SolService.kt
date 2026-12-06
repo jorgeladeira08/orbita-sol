@@ -189,6 +189,7 @@ class SolService : Service(), SolVoice.Listener {
             try {
                 val last = Prefs.lastAviso(this)
                 Fila.enviar(this)
+                Agenda.enviar(this)
                 val r = JSONObject(Api(this).get("/api/app/avisos?desde=$last&esperar=25"))
                 val avisos = r.optJSONArray("avisos")
                 if (avisos != null) for (i in 0 until avisos.length()) {

@@ -863,12 +863,31 @@ on("POST", "/api/app/whatsapp", "app", async ({ body }) => {
   let n = 0;
   for (const m of (body.mensagens || []).slice(0, 50)) {
     const texto = String(m.texto || "").trim(); if (!texto) continue;
+    const origem = ["outlook", "teams", "whatsapp"].includes(m.origem) ? m.origem : "whatsapp";
+    const prefixo = { whatsapp: "wa:", outlook: "cel-mail:", teams: "cel-teams:" }[origem as "whatsapp"];
+    const assunto = m.assunto ? String(m.assunto).slice(0, 200) : m.conversa ? (origem === "whatsapp" ? `Grupo ${String(m.conversa).slice(0, 100)}` : String(m.conversa).slice(0, 120))
+      : origem === "outlook" ? "Email" : origem === "teams" ? "Conversa no Teams" : "Conversa no WhatsApp";
     const r = await sql`insert into sol.items(source,ext_id,sender,subject,text,received_at)
-      values('whatsapp', ${"wa:" + String(m.id).slice(0, 120)}, ${String(m.de || "").slice(0, 120)}, ${m.conversa ? `Grupo ${String(m.conversa).slice(0, 100)}` : "Conversa no WhatsApp"},
+      values(${origem}, ${prefixo + String(m.id).slice(0, 120)}, ${String(m.de || "").slice(0, 120)}, ${assunto},
              ${texto.slice(0, 3000)}, ${Number(m.quando) || Date.now()}) on conflict (ext_id) do nothing`;
     n += r.count;
   }
   return { ok: true, novas: n };
+});
+// Agenda lida do calendário do celular (Outlook sincronizado no aparelho)
+on("POST", "/api/app/agenda", "app", async ({ body }) => {
+  const evs = (body.eventos || []).slice(0, 300);
+  const a = Number(body.de) || startOfDay() - DAY, b = Number(body.ate) || startOfDay() + 8 * DAY;
+  await sql`delete from sol.events where id like 'cel:%' and start_at >= ${a} and start_at < ${b}`;
+  for (const e of evs) {
+    const ini = Number(e.inicio), fim = Number(e.fim);
+    if (!ini || !fim) continue;
+    await sql`insert into sol.events(id,subject,start_at,end_at,online,organizer)
+      values(${"cel:" + String(e.id).slice(0, 100)}, ${String(e.titulo || "(sem título)").slice(0, 200)}, ${ini}, ${fim}, ${!!e.online}, ${String(e.organizador || "").slice(0, 120)})
+      on conflict (id) do update set subject=excluded.subject, start_at=excluded.start_at, end_at=excluded.end_at`;
+  }
+  await setS("agenda_celular", Date.now());
+  return { ok: true, eventos: evs.length };
 });
 
 // Painel (desktop)

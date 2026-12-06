@@ -21,8 +21,9 @@ import java.security.MessageDigest
  */
 class WhatsAppListener : NotificationListenerService() {
     companion object {
-        private val PKGS = setOf("com.whatsapp", "com.whatsapp.w4b")
-        private val IGNORAR = Regex("""^(\d+ (novas )?mensage(m|ns)( novas)?( de \d+ conversas)?|\d+ new messages?.*|Verificando novas mensagens|Checking for new messages|Chamada de voz.*|Chamada de vídeo.*|Ligação perdida.*|Missed (voice|video) call.*)$""", RegexOption.IGNORE_CASE)
+        private val PKGS = mapOf("com.whatsapp" to "whatsapp", "com.whatsapp.w4b" to "whatsapp",
+            "com.microsoft.office.outlook" to "outlook", "com.microsoft.teams" to "teams", "com.microsoft.teams2" to "teams")
+        private val IGNORAR = Regex("""^(\d+ (novas )?mensage(m|ns)( novas)?( de \d+ conversas)?|\d+ new messages?.*|Verificando novas mensagens|Checking for new messages|Chamada de voz.*|Chamada de vídeo.*|Ligação perdida.*|Missed (voice|video) call.*|Sincronizando.*|Syncing.*|\d+ (novos e-?mails|new emails?).*|Você tem \d+ .*|Teams (está|is) .*|Reunião (iniciada|começou).*)$""", RegexOption.IGNORE_CASE)
 
         /** Última ação "Responder" de cada conversa (para a Sol responder por voz). */
         private val respostas = java.util.concurrent.ConcurrentHashMap<String, Pair<Notification.Action, Long>>()
@@ -52,7 +53,9 @@ class WhatsAppListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName !in PKGS || !Prefs.configured(this)) return
+        val origem = PKGS[sbn.packageName] ?: return
+        if (!Prefs.configured(this)) return
+        if (origem != "whatsapp" && !Prefs.lerMicrosoft(this)) return
         val n = sbn.notification
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val novas = JSONArray()
@@ -68,27 +71,30 @@ class WhatsAppListener : NotificationListenerService() {
             val grupo = if (style.isGroupConversation) style.conversationTitle?.toString() else null
             for (m in style.messages) {
                 val de = m.person?.name?.toString() ?: continue // sem remetente = mensagem sua
-                add(novas, de, m.text?.toString(), m.timestamp, grupo)
+                add(novas, origem, de, m.text?.toString(), m.timestamp, grupo, null)
             }
         } else {
             val ex = n.extras
             val titulo = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
-            val texto = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString()
-            add(novas, titulo, texto, sbn.postTime, null)
+            val curto = ex.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            val texto = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: curto)?.toString()
+            // Outlook: título = remetente, texto curto = assunto, texto grande = assunto + início do email
+            add(novas, origem, titulo, texto, sbn.postTime, null, if (origem == "outlook") curto?.lineSequence()?.firstOrNull() else null)
         }
         if (novas.length() > 0) {
             Fila.add(this, novas); Fila.enviar(this)
             // no fone/carro, a Sol conta na hora as mensagens de conversas individuais
-            if (!ehGrupo && Prefs.falarRecados(this) && Prefs.falarWhats(this) && Audio.foneConectado(this)) {
+            if (origem != "outlook" && !ehGrupo && Prefs.falarRecados(this) && Prefs.falarWhats(this) && Audio.foneConectado(this)) {
+                val app = if (origem == "teams") "Teams" else "WhatsApp"
                 val ultima = novas.getJSONObject(novas.length() - 1)
                 val de = ultima.optString("de").substringBefore(" (")
                 val txt = ultima.optString("texto").take(220)
-                val fala = if (novas.length() > 1) "$de mandou ${novas.length()} mensagens no WhatsApp. A última: $txt" else "$de no WhatsApp: $txt"
+                val fala = if (novas.length() > 1) "$de mandou ${novas.length()} mensagens no $app. A última: $txt" else "$de no $app: $txt"
                 SolService.anunciar(this, fala, "normal")
             }
         }
         // "Silenciar grupos pela Sol": li a mensagem, então tiro a notificação da tela (o grupo fica como silenciado para você)
-        if (ehGrupo && Prefs.ocultarGrupos(this)) {
+        if (origem == "whatsapp" && ehGrupo && Prefs.ocultarGrupos(this)) {
             runCatching { cancelNotification(sbn.key) }
             runCatching {
                 val restantes = activeNotifications.filter { it.packageName == sbn.packageName }
@@ -98,12 +104,15 @@ class WhatsAppListener : NotificationListenerService() {
         }
     }
 
-    private fun add(out: JSONArray, de: String, texto: String?, quando: Long, grupo: String?) {
+    private fun add(out: JSONArray, origem: String, de: String, texto: String?, quando: Long, grupo: String?, assunto: String?) {
         val t = texto?.trim().orEmpty()
         if (t.isEmpty() || IGNORAR.matches(t) || IGNORAR.matches(de)) return
-        val id = sha("$de|$grupo|$t|$quando")
+        val id = sha("$origem|$de|$grupo|${if (origem == "outlook") t.take(200) else t}|${if (origem == "outlook") "" else quando}")
         if (!Fila.nova(this, id)) return
-        out.put(JSONObject().put("id", id).put("de", de).put("texto", t).put("quando", quando).apply { if (grupo != null) put("conversa", grupo) })
+        out.put(JSONObject().put("id", id).put("origem", origem).put("de", de).put("texto", t).put("quando", quando).apply {
+            if (grupo != null) put("conversa", grupo)
+            if (!assunto.isNullOrBlank()) put("assunto", assunto)
+        })
     }
 
     private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }.take(40)

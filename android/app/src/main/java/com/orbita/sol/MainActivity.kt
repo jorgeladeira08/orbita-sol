@@ -615,6 +615,26 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                 }
             }
 
+            item { Secao("Outlook, Teams e agenda (sem precisar da TI)") }
+            item {
+                var ms by remember { mutableStateOf(Prefs.lerMicrosoft(ctx)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Ler os emails do Outlook e as conversas do Teams pelas notificações", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Ink)
+                    Switch(checked = ms, onCheckedChange = { ms = it; Prefs.setLerMicrosoft(ctx, it) })
+                }
+            }
+            item {
+                var agendaOk by remember { mutableStateOf(Agenda.permitido(ctx)) }
+                OutlinedButton(onClick = {
+                    if (!granted(Manifest.permission.READ_CALENDAR)) perms.launch(arrayOf(Manifest.permission.READ_CALENDAR))
+                    lifecycleScope.launch { delay(1500); agendaOk = Agenda.permitido(ctx); if (agendaOk) { Agenda.enviar(ctx, forcar = true); toast("Agenda enviada para a Sol") } }
+                }) { Text(if (agendaOk) "Agenda conectada ✓ (atualizar agora)" else "Permitir ler a agenda do celular") }
+            }
+            item {
+                Text("Como funciona: instale os apps Outlook e Teams no celular com a conta da empresa e deixe as notificações deles ligadas. Eu leio o que aparece nas notificações (remetente, assunto e o começo da mensagem). Para a agenda, no app Outlook vá em Configurações › sua conta › Sincronizar calendários, e permita acima. Se a empresa esconder o conteúdo das notificações, eu só vejo \"Nova mensagem\" e aviso você.",
+                    fontSize = 13.sp, color = Mut)
+            }
+
             item { Secao("Ler WhatsApp") }
             item {
                 val ativo = WhatsAppListener.ativo(ctx)
