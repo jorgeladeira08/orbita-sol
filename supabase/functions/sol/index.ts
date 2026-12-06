@@ -727,11 +727,14 @@ async function speech(text: string, mood: string | null, voz?: string): Promise<
         const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
           method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": gem.k }, signal: AbortSignal.timeout(8000),
           body: JSON.stringify({
-            contents: [{ parts: [{ text: `${ESTILO[tom]}: ${text}` }] }],
+            contents: [{ parts: [{ text }] }], // só a fala: instruções de estilo acabavam sendo lidas em voz alta
             generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
           }),
         });
-        if (r.status === 429) { await setS("tts_pausa_ate", Date.now() + 30 * 60000); break; } // limite grátis: voz do Android por 30 min
+        if (r.status === 429) { // cota grátis da voz acabou: usa a voz do Android até a cota renovar (meia-noite do Pacífico = 5h em Brasília)
+          const d = new Date(); const renova = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + (d.getUTCHours() >= 8 ? 1 : 0), 8, 5);
+          await setS("tts_pausa_ate", renova); break;
+        }
         if (!r.ok) continue;
         const j: any = await r.json();
         const part = (j.candidates?.[0]?.content?.parts || []).find((p: any) => p.inlineData?.data);
