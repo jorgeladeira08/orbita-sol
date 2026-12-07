@@ -25,32 +25,62 @@ class WhatsAppListener : NotificationListenerService() {
             "com.microsoft.office.outlook" to "outlook", "com.microsoft.teams" to "teams", "com.microsoft.teams2" to "teams")
         private val IGNORAR = Regex("""^(\d+ (novas )?mensage(m|ns)( novas)?( de \d+ conversas)?|\d+ new messages?.*|Verificando novas mensagens|Checking for new messages|Chamada de voz.*|Chamada de vídeo.*|Ligação perdida.*|Missed (voice|video) call.*|Sincronizando.*|Syncing.*|\d+ (novos e-?mails|new emails?).*|Você tem \d+ .*|Teams (está|is) .*|Reunião (iniciada|começou).*)$""", RegexOption.IGNORE_CASE)
 
-        /** Última ação "Responder" de cada conversa (para a Sol responder por voz). */
-        private val respostas = java.util.concurrent.ConcurrentHashMap<String, Pair<Notification.Action, Long>>()
+        /** Última ação "Responder" de cada conversa (nome visível -> ação, quando). */
+        private val respostas = java.util.concurrent.ConcurrentHashMap<String, Triple<String, Notification.Action, Long>>()
+        @Volatile private var inst: WhatsAppListener? = null
         private fun chave(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
             .replace(Regex("\\p{M}"), "").replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+        private fun raiz(w: String) = w.removeSuffix("es").removeSuffix("s").take(5)
 
-        fun responder(c: Context, contato: String, texto: String): Boolean {
-            val alvo = chave(contato)
-            if (alvo.isEmpty() || texto.isBlank()) return false
+        /** Guarda o botão "Responder" de uma notificação (WhatsApp e Teams). */
+        fun registrar(sbn: StatusBarNotification) {
+            if (sbn.packageName !in PKGS || PKGS[sbn.packageName] == "outlook") return
+            val n = sbn.notification
+            val acao = n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true } ?: return
+            val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+            val nome = (if (style?.isGroupConversation == true) style.conversationTitle?.toString() else null)
+                ?: n.extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
+                ?: n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.substringBefore(" (")?.substringBefore(": ")
+            if (!nome.isNullOrBlank()) respostas[chave(nome)] = Triple(nome, acao, sbn.postTime)
+        }
+
+        data class Resultado(val ok: Boolean, val motivo: String = "", val para: String = "", val conversas: List<String> = emptyList())
+
+        /** Responde uma conversa pelo botão "Responder" da notificação. */
+        fun responder(c: Context, contato: String, texto: String): Resultado {
+            runCatching { inst?.activeNotifications?.forEach { registrar(it) } } // atualiza com o que está na tela agora
             val agora = System.currentTimeMillis()
-            val vivos = respostas.filterValues { agora - it.second < 24 * 3600_000L }
-            val achou = vivos[alvo] ?: vivos.entries.filter { it.key.contains(alvo) || alvo.contains(it.key) }
-                .maxByOrNull { it.value.second }?.value ?: vivos.entries.firstOrNull { e -> alvo.split(" ").all { it.length > 2 && e.key.contains(it) } }?.value
-            val acao = achou?.first ?: return false
+            val vivos = respostas.filterValues { agora - it.third < 24 * 3600_000L }
+            val nomes = vivos.values.sortedByDescending { it.third }.map { it.first }
+            if (inst == null && vivos.isEmpty()) return Resultado(false, "a leitura de notificações está desligada ou o celular reiniciou; abra o app Sol")
+            val alvo = chave(contato).split(" ").filter { it.length >= 3 }.map { raiz(it) }
+            if (alvo.isEmpty() || texto.isBlank()) return Resultado(false, "faltou o nome da conversa", conversas = nomes)
+            // pontua cada conversa pelas palavras que batem (aceita plural/singular e acentos diferentes)
+            val melhor = vivos.entries.map { e ->
+                val ws = e.key.split(" ").filter { it.length >= 3 }.map { raiz(it) }
+                e to alvo.count { a -> ws.any { it.startsWith(a.take(4)) || a.startsWith(it.take(4)) } }.toFloat() / alvo.size
+            }.filter { it.second >= 0.6f }.maxWithOrNull(compareBy({ it.second }, { it.first.value.third }))?.first
+                ?: return Resultado(false, "não encontrei uma conversa recente chamada \"$contato\"", conversas = nomes)
+            val (nome, acao, _) = melhor.value
             return runCatching {
                 val intent = android.content.Intent()
                 val dados = android.os.Bundle()
                 acao.remoteInputs.forEach { dados.putCharSequence(it.resultKey, texto) }
                 android.app.RemoteInput.addResultsToIntent(acao.remoteInputs, intent, dados)
                 acao.actionIntent.send(c, 0, intent)
-                true
-            }.getOrDefault(false)
+                Resultado(true, para = nome)
+            }.getOrElse { Resultado(false, "o WhatsApp não aceitou a resposta (${it.message}); a notificação pode ter sido fechada", conversas = nomes) }
         }
 
         fun ativo(c: Context): Boolean =
             Settings.Secure.getString(c.contentResolver, "enabled_notification_listeners")?.contains(c.packageName) == true
     }
+
+    override fun onListenerConnected() {
+        inst = this
+        runCatching { activeNotifications?.forEach { registrar(it) } }
+    }
+    override fun onListenerDisconnected() { if (inst === this) inst = null }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val origem = PKGS[sbn.packageName] ?: return
@@ -61,12 +91,7 @@ class WhatsAppListener : NotificationListenerService() {
         val novas = JSONArray()
         val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
         val ehGrupo = style?.isGroupConversation == true
-        // guarda o "Responder" desta conversa para a Sol poder responder por voz
-        n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true }?.let { acao ->
-            val nome = (if (ehGrupo) style?.conversationTitle else null)?.toString()
-                ?: n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.substringBefore(" (")?.substringBefore(":")
-            if (!nome.isNullOrBlank()) respostas[chave(nome)] = acao to System.currentTimeMillis()
-        }
+        registrar(sbn) // guarda o "Responder" desta conversa para a Sol poder responder por voz
         if (style != null && style.messages.isNotEmpty()) {
             val grupo = if (style.isGroupConversation) style.conversationTitle?.toString() else null
             for (m in style.messages) {

@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write   # prova ao servidor da Sol que é este repositório pedindo a chave de assinatura
 
 jobs:
   apk:
@@ -23,11 +24,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Chave de assinatura (segredo SOL_KEYSTORE)
-        env:
-          SOL_KEYSTORE: ${{ secrets.SOL_KEYSTORE }}
+      - name: Chave de assinatura fixa (guardada no servidor da Sol, entregue via OIDC)
         run: |
-          if [ -n "$SOL_KEYSTORE" ]; then mkdir -p android/assinatura && echo "$SOL_KEYSTORE" | base64 -d > android/assinatura/sol.jks; fi
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=orbita-sol" | jq -r .value)
+          curl -sS -f -X POST -H "Authorization: Bearer $TOKEN" https://arsnelcgtsvxwkunvvoy.supabase.co/functions/v1/sol/ci/keystore | jq -r .keystore > ks.b64
+          mkdir -p android/assinatura && base64 -d ks.b64 > android/assinatura/sol.jks && rm ks.b64
+          test -s android/assinatura/sol.jks   # sem a chave fixa, não publica (senão o celular não atualiza)
 
       - name: Compilar o app
         working-directory: android
@@ -37,6 +39,7 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
           cp app/build/outputs/apk/release/app-release.apk ../Sol.apk
+          cp ../Sol.apk ../Sol-1.${{ github.run_number }}.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -48,5 +51,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete app --yes --cleanup-tag 2>/dev/null || true
-          gh release create app Sol.apk --latest --title "App Sol para Android (versão 1.${{ github.run_number }})" \
-            --notes "Abra este link no celular, baixe o Sol.apk e instale. Para atualizar, instale por cima."
+          gh release create app Sol.apk Sol-1.${{ github.run_number }}.apk --latest --title "App Sol para Android (versão 1.${{ github.run_number }})" \
+            --notes "Versão 1.${{ github.run_number }}. Baixe o Sol-1.${{ github.run_number }}.apk no celular e instale por cima."

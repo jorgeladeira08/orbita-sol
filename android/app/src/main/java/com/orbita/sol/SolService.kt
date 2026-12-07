@@ -185,10 +185,13 @@ class SolService : Service(), SolVoice.Listener {
                         main.post { proximoRecado() }
                         continue
                     }
-                    if (a.optString("tipo") == "responder") { // pedido de voz: responder no WhatsApp
-                        if (!WhatsAppListener.responder(this, a.optString("titulo"), a.optString("texto")))
-                            Notifier.show(this, mapOf("nivel" to "media", "titulo" to "Não consegui responder ${a.optString("titulo")}",
-                                "texto" to "Essa conversa não tem notificação recente no WhatsApp. Abra o WhatsApp para responder."))
+                    if (a.optString("tipo") == "responder") { // pedido de voz: responder no WhatsApp/Teams
+                        val r = WhatsAppListener.responder(this, a.optString("titulo"), a.optString("texto"))
+                        runCatching {
+                            Api(this).postRapido("/api/app/resposta", JSONObject().put("id", a.optLong("id")).put("ok", r.ok).put("motivo", r.motivo)
+                                .put("para", r.para).put("conversas", org.json.JSONArray(r.conversas.take(15))), 8)
+                        }
+                        if (!r.ok) Notifier.show(this, mapOf("nivel" to "media", "titulo" to "Não mandei para ${a.optString("titulo")}", "texto" to r.motivo))
                         continue
                     }
                     Notifier.show(this, mapOf(
