@@ -66,9 +66,10 @@ const gestaoAtiva = async () => (await getS<boolean>("gestao", true)) !== false;
 
 /* ================= avisos para o celular ================= */
 async function push(d: { tipo?: string; nivel?: string; titulo: string; texto?: string; id?: number; fala?: string; tom?: string }) {
-  await sql`insert into sol.outbox(tipo,nivel,titulo,texto,tarefa,at,fala,tom)
-            values(${d.tipo || "aviso"}, ${d.nivel || "baixa"}, ${d.titulo}, ${d.texto || ""}, ${d.id || null}, ${Date.now()}, ${d.fala || null}, ${d.tom || null})`;
+  const [o] = await sql`insert into sol.outbox(tipo,nivel,titulo,texto,tarefa,at,fala,tom)
+            values(${d.tipo || "aviso"}, ${d.nivel || "baixa"}, ${d.titulo}, ${d.texto || ""}, ${d.id || null}, ${Date.now()}, ${d.fala || null}, ${d.tom || null}) returning id`;
   await sql`delete from sol.outbox where at < ${Date.now() - 7 * DAY}`;
+  return Number(o.id);
 }
 async function waitNotices(desde: number, esperar: number) {
   await setS("celular_visto", Date.now());
@@ -603,6 +604,7 @@ Sua resposta será FALADA, muitas vezes enquanto o usuário DIRIGE:
 Ferramentas: ver o dia, ler as mensagens recentes, buscar nas mensagens, criar, concluir e adiar tarefas, fechar o dia, pausar ou retomar a gestão, pesquisar na internet e responder no WhatsApp.
 - Pesquise na internet sempre que envolver informação atual (trânsito, clima, notícias, preços, horários, endereços) ou algo que você não sabe com certeza.
 - Responder no WhatsApp: primeiro leia de volta para quem vai e o texto, e pergunte "Mando?". Só chame responder_whatsapp depois que ele confirmar (sim, manda, pode mandar). Se ele mudar o texto, confirme de novo.
+- Só diga que mandou se responder_whatsapp devolver ok: true. Se der erro, diga claramente que NÃO foi e o motivo. Só dá para responder conversas que mandaram mensagem recentemente (a notificação precisa estar no celular).
 - Nunca invente mensagens, pessoas, prazos ou números. Se não encontrar, diga.
 Se a resposta trata de algo urgente ou de alta importância, comece com a marca #urgente. Se o usuário parecer cansado, ansioso ou sobrecarregado, comece com a marca #apoio, acolha e ofereça aliviar a agenda. Se ele contou uma conquista ou concluiu algo, comece com #elogio e comemore em uma frase. Caso contrário, sem marca.`;
 const TOOLS = [
@@ -647,8 +649,18 @@ const EXEC: Record<string, (i: any) => Promise<unknown>> = {
   responder_whatsapp: async ({ contato, texto }) => {
     const c = String(contato || "").trim(), t = String(texto || "").trim();
     if (!c || !t) return { erro: "faltou o contato ou o texto" };
-    await push({ tipo: "responder", nivel: "baixa", titulo: c.slice(0, 120), texto: t.slice(0, 1000) });
-    return { ok: true, observacao: "Enviado ao celular para mandar pelo WhatsApp. Só funciona se essa conversa mandou mensagem recentemente." };
+    const id = await push({ tipo: "responder", nivel: "baixa", titulo: c.slice(0, 120), texto: t.slice(0, 1000) });
+    // espera o celular confirmar que mandou de verdade
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const r = await getS<any>(`resp_${id}`);
+      if (r) {
+        await sql`delete from sol.settings where key=${`resp_${id}`}`;
+        return r.ok ? { ok: true, enviado_para: r.para || c }
+          : { ok: false, erro: r.motivo || "não consegui mandar", conversas_disponiveis: r.conversas || [], dica: "Diga ao usuário que NÃO foi enviado. Se o nome estava diferente, pergunte se é uma das conversas disponíveis." };
+      }
+    }
+    return { ok: false, erro: "o celular não confirmou o envio (pode estar sem internet ou com o app fechado)", dica: "Diga ao usuário que NÃO conseguiu confirmar o envio." };
   },
   pesquisar_web: ({ pergunta }) => pesquisarWeb(String(pergunta || "")),
   gestao: async ({ ativa }) => { await setS("gestao", !!ativa); return { ok: true, gestao: ativa ? "ativa" : "modo folga" }; },
@@ -972,6 +984,22 @@ on("POST", "/api/app/whatsapp", "app", async ({ body }) => {
     n += r.count;
   }
   return { ok: true, novas: n };
+});
+// Confirmação do celular para "responder no WhatsApp"
+on("POST", "/api/app/resposta", "app", async ({ body }) => {
+  await setS(`resp_${Number(body.id)}`, { ok: !!body.ok, motivo: String(body.motivo || "").slice(0, 200), para: String(body.para || "").slice(0, 120), conversas: (body.conversas || []).slice(0, 15).map((x: unknown) => String(x).slice(0, 80)) });
+  return { ok: true };
+});
+// Chave de assinatura do app para o GitHub (sem segredo guardado no GitHub):
+// só entrega se o pedido vier com um token OIDC do próprio repositório, ramo main.
+on("POST", "/ci/keystore", null, async ({ req }) => {
+  const { createRemoteJWKSet, jwtVerify } = await import("npm:jose@5.9.6");
+  const tok = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!tok) fail(401, "sem token");
+  const jwks = createRemoteJWKSet(new URL("https://token.actions.githubusercontent.com/.well-known/jwks"));
+  const { payload } = await jwtVerify(tok, jwks, { issuer: "https://token.actions.githubusercontent.com", audience: "orbita-sol" }).catch(() => fail(401, "token inválido"));
+  if (payload.repository !== "jorgeladeira08/orbita-sol" || payload.ref !== "refs/heads/main") fail(403, "repositório não autorizado");
+  return { keystore: await getS("ci_keystore") };
 });
 // Diagnóstico do app (para entender falhas no celular sem ver a tela)
 on("POST", "/api/app/diagnostico", "app", async ({ body }) => {
