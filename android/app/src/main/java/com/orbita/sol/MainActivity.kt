@@ -558,15 +558,14 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                     Button(enabled = !gravando, onClick = {
                         if (!granted(Manifest.permission.RECORD_AUDIO)) { perms.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); return@Button }
                         gravando = true
-                        SolService.send(ctx, SolService.PAUSAR)
+                        SolService.stop(ctx) // solta o microfone de vez durante o cadastro
                         lifecycleScope.launch {
-                            delay(600)
+                            delay(1200)
                             val ok = runCatching { VozDono.cadastrar(ctx) { m -> runOnUiThread { prog = m } } }.getOrElse { prog = "Não deu: ${it.message}"; false }
                             if (ok) { prog = "Pronto! Agora eu reconheço a sua voz."; cad = true; ativa = true }
                             else if (!prog.startsWith("Não deu")) prog = "Não ouvi o suficiente. Toque de novo e leia o texto inteiro em voz alta, perto do celular."
                             gravando = false
-                            SolService.send(ctx, SolService.RETOMAR)
-                            SolService.send(ctx, SolService.RECARREGAR)
+                            SolService.start(ctx)
                         }
                     }, colors = ButtonDefaults.buttonColors(containerColor = Indigo)) { Text(if (gravando) "Ouvindo… leia o texto acima" else if (cad) "Cadastrar de novo" else "Cadastrar minha voz") }
                     if (cad) {

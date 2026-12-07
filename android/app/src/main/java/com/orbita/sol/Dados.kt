@@ -83,6 +83,12 @@ class Api(private val ctx: Context) {
         }.getOrNull()
     }
 
+    /** Manda um diagnóstico para o servidor (ajuda a entender falhas sem ver a tela). */
+    suspend fun diagnostico(evento: String, detalhe: String) {
+        postRapido("/api/app/diagnostico", JSONObject().put("evento", evento).put("detalhe", detalhe)
+            .put("versao", "${BuildConfig.VERSION_NAME} Android ${android.os.Build.VERSION.RELEASE} ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"), 8)
+    }
+
     suspend fun hoje(): Hoje = Hoje.parse(JSONObject(get("/api/app/hoje")))
     suspend fun conversa(): List<Msg> {
         val a = JSONArray(get("/api/app/conversa"))

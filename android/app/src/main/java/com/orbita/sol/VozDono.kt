@@ -86,38 +86,61 @@ object VozDono {
      * Cada trecho falado vira uma amostra da sua voz; com 3 ou mais, o perfil fica pronto.
      */
     suspend fun cadastrar(c: Context, progresso: (String) -> Unit): Boolean {
-        val voz = runCatching { VoskModel.load(c) { progresso(it) } }.getOrElse { throw IllegalStateException("não consegui baixar o reconhecimento de voz (${it.message}). Confira a internet e tente de novo.") }
-            ?: return false
+        val api = Api(c)
+        val log = StringBuilder()
+        fun nota(m: String) { log.append(m).append(" | ") }
+        val voz = runCatching { VoskModel.load(c) { progresso(it) } }.getOrElse {
+            api.diagnostico("cadastro_voz", "falha modelo pt: ${it.message}")
+            throw IllegalStateException("não consegui baixar o reconhecimento de voz (${it.message}). Confira a internet e tente de novo.")
+        } ?: return false
         val spk = runCatching { carregar(c) { progresso(it) } }.getOrElse {
-            root(c).deleteRecursively() // download incompleto: apaga para baixar de novo na próxima
+            root(c).deleteRecursively()
+            api.diagnostico("cadastro_voz", "falha modelo locutor: ${it.message}")
             throw IllegalStateException("não consegui baixar o reconhecedor de voz (${it.message}). Confira a internet e tente de novo.")
         } ?: return false
+        nota("modelos ok")
         val amostras = mutableListOf<FloatArray>()
-        progresso("Pode ler em voz alta, no seu jeito normal 🎙️")
+        var trechos = 0
+        progresso("Pode ler em voz alta, no seu jeito normal")
         val rec = Recognizer(voz, 16000.0f, spk)
-        val svc = SpeechService(rec, 16000.0f)
-        fun pegar(h: String?) {
+        val svc = runCatching { SpeechService(rec, 16000.0f) }.getOrElse {
+            api.diagnostico("cadastro_voz", "microfone indisponível: ${it.message}")
+            runCatching { rec.close() }
+            throw IllegalStateException("o microfone está ocupado por outro app. Feche chamadas/gravações e tente de novo.")
+        }
+        fun pegar(h: String?, tipo: String) {
             val j = runCatching { JSONObject(h ?: "{}") }.getOrNull() ?: return
-            if (j.optInt("spk_frames", 0) < 80) return // trecho curto demais (menos de ~1 segundo de fala)
-            val v = vetor(j.optJSONArray("spk")) ?: return
+            val texto = j.optString("text")
+            val frames = j.optInt("spk_frames", 0)
+            val v = vetor(j.optJSONArray("spk"))
+            if (texto.isNotBlank() || v != null) { trechos++; nota("$tipo:'${texto.take(30)}' frames=$frames spk=${v != null}") }
+            if (v == null || frames < 30) {
+                if (texto.isNotBlank()) progresso("Ouvi \"${texto.take(40)}\"… continue lendo")
+                return
+            }
             amostras += v
             progresso(if (amostras.size < 3) "Ótimo, continue lendo… (${amostras.size} de 3)" else "Perfeito! Pode parar. Salvando…")
         }
-        withTimeoutOrNull(40_000) {
+        var erro: String? = null
+        withTimeoutOrNull(45_000) {
             suspendCancellableCoroutine<Unit> { cont ->
-                svc.startListening(object : RecognitionListener {
+                val ok = svc.startListening(object : RecognitionListener {
                     override fun onPartialResult(h: String?) {}
-                    override fun onResult(h: String?) { pegar(h); if (amostras.size >= 3 && cont.isActive) cont.resume(Unit) }
-                    override fun onFinalResult(h: String?) { pegar(h); if (cont.isActive) cont.resume(Unit) }
-                    override fun onError(e: Exception?) { if (cont.isActive) cont.resume(Unit) }
+                    override fun onResult(h: String?) { pegar(h, "r"); if (amostras.size >= 3 && cont.isActive) cont.resume(Unit) }
+                    override fun onFinalResult(h: String?) { pegar(h, "f"); if (cont.isActive) cont.resume(Unit) }
+                    override fun onError(e: Exception?) { erro = e?.message; if (cont.isActive) cont.resume(Unit) }
                     override fun onTimeout() { if (cont.isActive) cont.resume(Unit) }
                 })
+                if (!ok) { erro = "startListening recusou"; if (cont.isActive) cont.resume(Unit) }
                 cont.invokeOnCancellation { runCatching { svc.stop() } }
             }
         }
         runCatching { svc.stop(); svc.shutdown() }
         runCatching { rec.close() }
-        if (amostras.size < 2) return false
+        nota("amostras=${amostras.size} trechos=$trechos erro=$erro")
+        api.diagnostico("cadastro_voz", log.toString())
+        if (erro != null && amostras.isEmpty()) throw IllegalStateException("o microfone falhou ($erro)")
+        if (amostras.isEmpty()) return false
         val media = FloatArray(amostras[0].size) { i -> amostras.sumOf { it[i].toDouble() }.toFloat() / amostras.size }
         val n = sqrt(media.fold(0f) { s, x -> s + x * x })
         val perfil = FloatArray(media.size) { media[it] / n }

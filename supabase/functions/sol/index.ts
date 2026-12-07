@@ -973,6 +973,13 @@ on("POST", "/api/app/whatsapp", "app", async ({ body }) => {
   }
   return { ok: true, novas: n };
 });
+// Diagnóstico do app (para entender falhas no celular sem ver a tela)
+on("POST", "/api/app/diagnostico", "app", async ({ body }) => {
+  const atual = ((await getS<any[]>("diag", [])) || []).slice(-29);
+  atual.push({ quando: isoLocal(), evento: String(body.evento || "").slice(0, 60), detalhe: String(body.detalhe || "").slice(0, 600), versao: String(body.versao || "") });
+  await setS("diag", atual);
+  return { ok: true };
+});
 // Agenda lida do calendário do celular (Outlook sincronizado no aparelho)
 on("POST", "/api/app/agenda", "app", async ({ body }) => {
   const evs = (body.eventos || []).slice(0, 300);
