@@ -52,26 +52,7 @@ object VoskModel {
 
     suspend fun load(c: Context, onStatus: (String) -> Unit): Model? = withContext(Dispatchers.IO) {
         model?.let { return@withContext it }
-        if (modelDir(c) == null) {
-            onStatus("Baixando a voz de chamada (uns 30 MB, só desta vez)…")
-            val tmp = File(c.cacheDir, "vosk.zip")
-            val http = OkHttpClient.Builder().readTimeout(120, TimeUnit.SECONDS).build()
-            http.newCall(Request.Builder().url(URL).build()).execute().use { r ->
-                if (!r.isSuccessful) throw IllegalStateException("download falhou (${r.code})")
-                tmp.outputStream().use { o -> r.body!!.byteStream().copyTo(o) }
-            }
-            val dest = root(c).apply { deleteRecursively(); mkdirs() }
-            ZipInputStream(tmp.inputStream()).use { zip ->
-                var e = zip.nextEntry
-                while (e != null) {
-                    val f = File(dest, e.name)
-                    if (!f.canonicalPath.startsWith(dest.canonicalPath)) throw SecurityException("zip inválido")
-                    if (e.isDirectory) f.mkdirs() else { f.parentFile?.mkdirs(); f.outputStream().use { zip.copyTo(it) } }
-                    e = zip.nextEntry
-                }
-            }
-            tmp.delete()
-        }
+        Baixar.zip(c, URL, root(c), 20_000_000L, "Baixando o reconhecimento de voz (uns 30 MB, só desta vez)…", onStatus) { modelDir(c) != null }
         val dir = modelDir(c) ?: throw IllegalStateException("modelo incompleto")
         Model(dir.absolutePath).also { model = it }
     }

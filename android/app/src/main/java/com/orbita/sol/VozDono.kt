@@ -43,27 +43,7 @@ object VozDono {
 
     suspend fun carregar(c: Context, status: (String) -> Unit = {}): SpeakerModel? = withContext(Dispatchers.IO) {
         modelo?.let { return@withContext it }
-        if (dir(c) == null) {
-            status("Baixando o reconhecedor da sua voz (uns 13 MB, só desta vez)…")
-            val tmp = File(c.cacheDir, "spk.zip")
-            OkHttpClient.Builder().readTimeout(120, TimeUnit.SECONDS).build()
-                .newCall(Request.Builder().url(URL).build()).execute().use { r ->
-                    if (!r.isSuccessful) throw IllegalStateException("download falhou (${r.code})")
-                    tmp.outputStream().use { o -> r.body!!.byteStream().copyTo(o) }
-                }
-            if (tmp.length() < 1_000_000) throw IllegalStateException("download veio incompleto")
-            val dest = root(c).apply { deleteRecursively(); mkdirs() }
-            ZipInputStream(tmp.inputStream()).use { zip ->
-                var e = zip.nextEntry
-                while (e != null) {
-                    val f = File(dest, e.name)
-                    if (!f.canonicalPath.startsWith(dest.canonicalPath)) throw SecurityException("zip inválido")
-                    if (e.isDirectory) f.mkdirs() else { f.parentFile?.mkdirs(); f.outputStream().use { zip.copyTo(it) } }
-                    e = zip.nextEntry
-                }
-            }
-            tmp.delete()
-        }
+        Baixar.zip(c, URL, root(c), 5_000_000L, "Baixando o reconhecedor da sua voz (uns 13 MB, só desta vez)…", status) { dir(c) != null }
         val d = dir(c) ?: run { root(c).deleteRecursively(); throw IllegalStateException("arquivo do reconhecedor veio incompleto") }
         SpeakerModel(d.absolutePath).also { modelo = it }
     }
