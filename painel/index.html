@@ -183,7 +183,9 @@ async function loadCon(){
  const qr=t=>{try{const q=qrcode(0,'M');q.addData(t);q.make();return q.createSvgTag({cellSize:5,margin:2,scalable:true})}catch(e){return ''}};
  $('#con').innerHTML=`<h1>Conexões</h1><p class="mut" style="margin:8px 0 20px">Última leitura: ${c.ultimaLeitura?new Date(c.ultimaLeitura).toLocaleString('pt-BR'):'ainda não'} · Gestão ${c.gestao?'ativa':'em modo folga'}</p>
  <div class="cards">
-  <div class="card"><h3>Outlook e Teams</h3>${!c.msClientId?st(0,'Falta o ID do app','wait')+`<p class="small">Cole o ID do app Microsoft (passo 3 do guia):</p><div class="tools"><input id="msId" placeholder="00000000-0000-0000-0000-000000000000" aria-label="ID do app Microsoft"><button class="btn p" id="msSave">Salvar</button></div>`:ms.status==='conectado'?st(1,'Conectado')+`<p class="small">${esc(ms.conta)}</p>`:ms.status==='aguardando'?st(0,'Aguardando você','wait')+`<p class="small">Abra <a href="${esc(ms.link)}" target="_blank" rel="noopener">${esc(ms.link)}</a>, digite o código e entre com sua conta da empresa:</p><p class="code">${esc(ms.codigo)}</p><button class="btn" id="msRef">Já entrei, atualizar</button>`:st(0,ms.status==='erro'?'Erro':'Desconectado')+(ms.erro?`<p class="small">${esc(ms.erro)}</p>`:'')+`<p><button class="btn p" id="msGo">Conectar com minha conta</button></p>`}</div>
+  <div class="card"><h3>Outlook e Teams</h3>${st(c.celular.outlook+c.celular.teams>0,c.celular.outlook+c.celular.teams>0?`${c.celular.outlook} emails e ${c.celular.teams} mensagens do Teams nas últimas 24 h`:'Aguardando as primeiras mensagens',c.celular.outlook+c.celular.teams>0?'ok':'wait')}
+   <p class="small">Lidos pelas notificações dos apps Outlook e Teams no seu celular, sem precisar da TI.</p>
+   <p class="small">${c.celular.agenda?`Agenda sincronizada pelo celular em ${new Date(c.celular.agenda).toLocaleString('pt-BR')}.`:'Agenda: no app Sol, toque em <b>Ajustes › Permitir ler a agenda do celular</b> (e no Outlook do celular, ative Sincronizar calendários).'}</p></div>
   <div class="card"><h3>WhatsApp</h3>${st(c.celular.whatsapp>0,c.celular.whatsapp?`${c.celular.whatsapp} mensagens nas últimas 24 h`:'Aguardando mensagens',c.celular.whatsapp?'ok':'wait')}
    <p class="small">A Sol lê o WhatsApp pelas notificações do seu celular, sem conectar aparelho e sem risco de bloqueio.</p>
    <p class="small">No app Sol: <b>Ajustes › Ler WhatsApp</b> e permita o acesso às notificações. Mensagens que você abre antes de chegar a notificação não são lidas.</p></div>
@@ -196,16 +198,12 @@ async function loadCon(){
    <p><button class="btn p" id="lerAgora">Ler tudo agora</button></p><p class="small mut" id="logTxt">${c.log?esc(`Última: ${c.log.novas??0} ${c.log.novas===1?'tarefa nova':'tarefas novas'}${c.log.microsoft?`, ${c.log.microsoft.emails} emails, ${c.log.microsoft.chats} chats`:''}${c.log.microsoftErro?` · erro Microsoft: ${c.log.microsoftErro}`:''}${c.log.limite?' · limite gratuito da IA: o resto entra no próximo ciclo':c.log.triagemErro?` · erro IA: ${c.log.triagemErro}`:''}`):''}</p></div>
  </div><div id="mem" style="margin-top:28px"></div>`;
  const b=(id,f)=>{const n=$('#'+id);if(n)n.addEventListener('click',f)};
- b('msGo',async()=>{$('#msGo').textContent='Gerando código…';try{await api('/api/painel/microsoft/conectar',{method:'POST'})}catch(e){alert(e.message)}loadCon()});
- b('msRef',loadCon);
  b('ckSave',async()=>{try{await api('/api/painel/claude',{method:'POST',body:JSON.stringify({chave:$('#ck').value})});loadCon()}catch(e){alert(e.message)}});
 
- b('msSave',async()=>{try{await api('/api/painel/microsoft/id',{method:'POST',body:JSON.stringify({id:$('#msId').value})});loadCon()}catch(e){alert(e.message)}});
  b('lerAgora',async()=>{$('#lerAgora').textContent='Lendo…';try{await api('/api/painel/ler-agora',{method:'POST'})}catch(e){}loadCon()});
  loadMem();
 }
 
-setInterval(()=>{if(!$('#vCon').classList.contains('hide')&&document.querySelector('#msRef'))loadCon()},5000);
 const TIPOS={perfil:'Sobre você',pessoa:'Pessoas',rotina:'Rotina',relevancia:'Importante',irrelevante:'Pode ignorar',preferencia:'Preferências'};
 async function loadMem(){
  const box=$('#mem');if(!box)return;

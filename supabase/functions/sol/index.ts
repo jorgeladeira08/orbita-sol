@@ -1018,7 +1018,12 @@ on("GET", "/api/painel/conexoes", "painel", async ({ url }) => {
   return {
     microsoft: await msStatus(), msClientId: await msClientId(), ia: (await provedores()) || false, voz: !!(await getS<any>("cfg_azure"))?.key,
     gestao: await gestaoAtiva(), ultimaLeitura: await getS("ultima_leitura", 0), log: await getS("log_leitura"),
-    celular: { conectado: Date.now() - visto < 3 * 60000, vistoEm: visto, whatsapp: Number((await sql`select count(*) n from sol.items where source='whatsapp' and received_at>${Date.now() - DAY}`)[0].n) },
+    celular: {
+      conectado: Date.now() - visto < 3 * 60000, vistoEm: visto,
+      ...Object.fromEntries(["whatsapp", "outlook", "teams"].map((o) => [o, 0])),
+      ...Object.fromEntries((await sql`select source, count(*) n from sol.items where received_at>${Date.now() - DAY} group by source`).map((r: any) => [r.source, Number(r.n)])),
+      agenda: await getS("agenda_celular", 0),
+    },
     pareamento: { servidor: base, token: await getS("app_token"), link: `orbita://parear?s=${encodeURIComponent(base)}&t=${encodeURIComponent((await getS<string>("app_token"))!)}` },
     apk: "https://github.com/jorgeladeira08/orbita-sol/releases/latest/download/Sol.apk", origem: url.origin,
   };
