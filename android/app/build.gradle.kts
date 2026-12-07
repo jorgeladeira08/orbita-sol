@@ -22,9 +22,9 @@ android {
     signingConfigs {
         if (solKs.exists()) create("sol") {
             storeFile = solKs
-            storePassword = System.getenv("SOL_KS_SENHA") ?: "orbita-sol"
+            storePassword = System.getenv("SOL_KS_SENHA")?.takeIf { it.isNotBlank() } ?: "orbita-sol"
             keyAlias = "sol"
-            keyPassword = System.getenv("SOL_KS_SENHA") ?: "orbita-sol"
+            keyPassword = System.getenv("SOL_KS_SENHA")?.takeIf { it.isNotBlank() } ?: "orbita-sol"
         }
     }
     buildTypes {
