@@ -285,7 +285,7 @@ class SolService : Service(), SolVoice.Listener {
         main.postDelayed({ voice.listen() }, if (bt) 900L else 300L) // o Bluetooth leva um instante para abrir o microfone
     }
 
-    override fun onState(state: String) = Bolha.estado(state)
+    override fun onState(state: String) { Bolha.estado(state) }
     override fun onHeard(text: String) = update("Você: $text")
     override fun onReply(text: String, fontes: List<String>) = update("Sol: $text")
     override fun onError(msg: String) = update(msg)
