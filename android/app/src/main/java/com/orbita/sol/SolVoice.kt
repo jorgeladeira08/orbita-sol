@@ -46,7 +46,12 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
     @Volatile var continuar = false
         private set
     private var seguimento = false
-    private val FIM = Regex("^(obrigad[oa]|valeu|só isso|so isso|pode parar|para|tchau|até mais|ate mais|nada|nada não|nada nao|cancela|esquece|tá bom|ta bom|beleza|ok|show)( sol)?[.! ]*$", RegexOption.IGNORE_CASE)
+    // Só encerra com despedidas claras. "Ok", "beleza", "sim", "pode" são RESPOSTAS e vão para a Sol.
+    private val FIM = Regex("^(obrigad[oa]|muito obrigad[oa]|valeu|só isso|so isso|era só isso|pode parar|tchau|até mais|ate mais|até logo|esquece|deixa pra lá|deixa pra la)( sol)?[.! ]*$", RegexOption.IGNORE_CASE)
+    /** A última fala da Sol foi uma pergunta? (aí a resposta curta dele é importante e ela espera mais) */
+    @Volatile var perguntou = false
+        private set
+    private var tentativas = 0
 
     init {
         tts = TextToSpeech(ctx) { status ->
@@ -55,9 +60,10 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
         }
     }
 
-    fun listen(continuacao: Boolean = false) {
+    fun listen(continuacao: Boolean = false, repetindo: Boolean = false) {
         seguimento = continuacao
         continuar = false
+        if (!repetindo) tentativas = 0
         if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
             listener.onError("O reconhecimento de voz não está disponível neste celular"); listener.onDone(); return
         }
@@ -78,13 +84,20 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
                     val text = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                     val clean = stripWake(text)
                     if (clean.isBlank()) { if (!seguimento) listener.onError("Não entendi. Pode repetir?"); listener.onDone() }
-                    else if (seguimento && FIM.matches(clean.trim())) { listener.onHeard(clean); continuar = false; speakLocal(listOf("Às ordens.", "Disponha.", "Tô por aqui.", "Fechado.").random(), "", fim = true) }
+                    else if (seguimento && !perguntou && FIM.matches(clean.trim())) { listener.onHeard(clean); continuar = false; speakLocal(listOf("Às ordens.", "Disponha.", "Tô por aqui.", "Fechado.").random(), "", fim = true) }
                     else { listener.onHeard(clean); ask(clean) }
                 }
                 override fun onError(error: Int) {
+                    // o reconhecedor do Samsung às vezes falha ao reabrir logo em seguida: tenta de novo
+                    if (error in setOf(SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_RECOGNIZER_BUSY, 11 /* SERVER_DISCONNECTED */, 13 /* TOO_MANY_REQUESTS */) && tentativas < 3) {
+                        tentativas++; main.postDelayed({ listen(seguimento, repetindo = true) }, 450L * tentativas); return
+                    }
                     if (seguimento && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                        // se ela fez uma pergunta, dá mais uma chance (o tempo de silêncio do Google é curto)
+                        if (perguntou && tentativas < 1) { tentativas++; main.postDelayed({ listen(true, repetindo = true) }, 150); return }
                         continuar = false; listener.onDone(); return // silêncio depois da resposta: encerra sem incomodar
                     }
+                    scope.launch { runCatching { Api(ctx).diagnostico("escuta", "erro $error seguimento=$seguimento tentativas=$tentativas") } }
                     listener.onError(
                         when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Não ouvi nada. Pode repetir?"
@@ -117,6 +130,7 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
                 val reply = r.optString("texto")
                 val fontesArr = r.optJSONArray("fontes")
                 val fontes = if (fontesArr == null) emptyList() else (0 until fontesArr.length()).map { fontesArr.getString(it) }
+                perguntou = reply.trim().trimEnd('.', ' ').endsWith("?")
                 listener.onReply(reply, fontes)
                 if (!speak) { listener.onDone(); return@launch }
                 continuar = true // depois de falar, fica ouvindo a continuação
@@ -184,6 +198,7 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
             val r = Api(ctx).postRapido("/api/app/falar", JSONObject().put("texto", texto).put("tom", tom).put("voz", Prefs.voz(ctx)), 10)
             val audio = runCatching { JSONObject(r ?: "{}").optString("audio") }.getOrDefault("")
             continuar = true
+            perguntou = texto.trim().endsWith("?")
             try {
                 if (audio.isNotEmpty() && audio != "null") playMp3(Base64.decode(audio, Base64.DEFAULT)) else speakLocal(texto, tom)
             } catch (e: Exception) { speakLocal(texto, tom) }

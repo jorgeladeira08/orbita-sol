@@ -291,8 +291,13 @@ class SolService : Service(), SolVoice.Listener {
     override fun onError(msg: String) = update(msg)
     override fun onDone() {
         if (voice.continuar && Prefs.conversaContinua(this) && !paused) {
-            update("Pode continuar, tô ouvindo…")
-            main.postDelayed({ voice.listen(continuacao = true) }, 250)
+            update(if (voice.perguntou) "Te ouvindo para a resposta…" else "Pode continuar, tô ouvindo…")
+            Bolha.estado("ouvindo")
+            // bipe curtinho: avisa que o microfone abriu para a sua resposta
+            main.postDelayed({
+                runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 45).startTone(ToneGenerator.TONE_PROP_BEEP, 90) }
+                main.postDelayed({ voice.listen(continuacao = true) }, 180)
+            }, 200)
             return
         }
         Audio.encerrar(this)

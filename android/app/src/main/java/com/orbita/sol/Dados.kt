@@ -103,7 +103,7 @@ class Api(private val ctx: Context) {
 data class Msg(val quem: String, val texto: String, val hora: String)
 data class Evento(val inicio: String, val titulo: String, val tipo: String, val detalhe: String, val ms: Long)
 data class Tarefa(val id: Long, val titulo: String, val origem: String, val de: String, val prazo: String, val prazoMs: Long,
-                  val importancia: String, val motivo: String, val feita: Boolean, val adiada: Boolean)
+                  val importancia: String, val motivo: String, val feita: Boolean, val adiada: Boolean, val avaliacao: Int = 0)
 data class Tema(val id: Long, val tema: String, val fontes: String, val status: String, val podeCriar: Boolean)
 data class Aviso(val titulo: String, val origem: String, val de: String, val importancia: String, val motivo: String)
 
@@ -112,6 +112,7 @@ data class Hoje(
     val ativa: Boolean, val proximaLeitura: Long,
     val contagem: Map<String, Int>, val agenda: List<Evento>, val tarefas: List<Tarefa>,
     val temas: List<Tema>, val avisos: List<Aviso>,
+    val aprendizado: List<String> = emptyList(), val rotina: String = "",
 ) {
     companion object {
         private fun <T> arr(o: JSONObject, k: String, f: (JSONObject) -> T): List<T> {
@@ -128,10 +129,12 @@ data class Hoje(
                 agenda = arr(o, "agenda") { Evento(it.optString("inicio"), it.optString("titulo"), it.optString("tipo"), it.optString("detalhe"), it.optLong("inicioMs")) },
                 tarefas = arr(o, "tarefas") {
                     Tarefa(it.optLong("id"), it.optString("titulo"), it.optString("origem"), it.optString("de"), it.optString("prazo"),
-                        it.optLong("prazoMs"), it.optString("importancia"), it.optString("motivo"), it.optBoolean("feita"), it.optBoolean("adiada"))
+                        it.optLong("prazoMs"), it.optString("importancia"), it.optString("motivo"), it.optBoolean("feita"), it.optBoolean("adiada"), it.optInt("avaliacao"))
                 },
                 temas = arr(o, "temas") { Tema(it.optLong("id"), it.optString("tema"), it.optString("fontes"), it.optString("status"), it.optBoolean("podeCriar")) },
                 avisos = arr(o, "avisos") { Aviso(it.optString("titulo"), it.optString("origem"), it.optString("de"), it.optString("importancia"), it.optString("motivo")) },
+                aprendizado = o.optJSONArray("aprendizado")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(),
+                rotina = o.optString("rotina"),
             )
         }
     }

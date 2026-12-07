@@ -410,7 +410,7 @@ const ATUALIZAR = {
 async function aprender() {
   const desde = Date.now() - 36 * HOUR;
   const tarefas = (await sql`select id,title,sender,source,importance,status,deferred,created_at,done_at,reason from sol.tasks where created_at>${desde} or done_at>${desde} order by id desc limit 60`)
-    .map((t: any) => `${SRC[t.source] || t.source} | de ${t.sender || "?"} | ${t.title} | imp ${t.importance} | ${t.status === "feita" ? `feita em ${Math.round((t.done_at - t.created_at) / 60000)} min` : t.deferred ? "adiada por ele" : "ainda aberta"}${t.source === "sol" ? " | criada por ele" : ""}`);
+    .map((t: any) => `${SRC[t.source] || t.source} | de ${t.sender || "?"} | ${t.title} | imp ${t.importance} | ${t.status === "feita" ? `feita em ${Math.round((t.done_at - t.created_at) / 60000)} min` : t.deferred ? "adiada por ele" : "ainda aberta"}${t.source === "sol" ? " | criada por ele" : ""}${t.feedback === 1 ? " | ELE MARCOU COMO RELEVANTE" : t.feedback === -1 ? " | ELE MARCOU COMO NÃO É COMIGO" : ""}`);
   const avisos = (await sql`select title,sender,source,importance from sol.notices where created_at>${desde} order by id desc limit 30`).map((n: any) => `${SRC[n.source]} | ${n.sender} | ${n.title} | ${n.importance}`);
   const remet = (await sql`select source, sender, subject, count(*) n from sol.items where received_at>${desde} group by 1,2,3 order by n desc limit 25`).map((r: any) => `${SRC[r.source]} | ${r.sender} | ${r.subject} | ${r.n} msgs`);
   const falas = (await sql`select text from sol.chat where role='eu' and at>${desde} order by id desc limit 30`).map((c: any) => c.text);
@@ -486,6 +486,26 @@ function limpar(t: string) {
   s = s.split("\n").filter((l) => !/^\s*>/.test(l)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
   return s.slice(0, 1500);
 }
+// 👍/👎 numa tarefa: guarda o sinal e, quando o padrão se repete, a Sol aprende na hora
+async function avaliar(id: number, util: boolean) {
+  const [t] = await sql`select * from sol.tasks where id=${id}`;
+  if (!t) fail(404, "tarefa não encontrada");
+  if (util) await sql`update sol.tasks set feedback=1 where id=${id}`;
+  else await sql`update sol.tasks set feedback=-1, status='descartada', done_at=${Date.now()} where id=${id}`;
+  let aprendeu: string | null = null;
+  if (t.sender) {
+    const [c] = await sql`select count(*) n from sol.tasks where sender=${t.sender} and source=${t.source} and feedback=${util ? 1 : -1} and created_at>${Date.now() - 30 * DAY}`;
+    if (Number(c.n) >= 2) {
+      const ja = await sql`select id from sol.memoria where ativo and texto ilike ${"%" + t.sender + "%"} limit 1`;
+      if (!ja.length) {
+        aprendeu = util ? `O que vem de ${t.sender} (${SRC[t.source]}) costuma ser importante para ele.` : `O que vem de ${t.sender} (${SRC[t.source]}) geralmente não exige ação dele.`;
+        await sql`insert into sol.memoria(tipo,texto,fonte,peso,criado,atualizado) values(${util ? "relevancia" : "irrelevante"}, ${aprendeu}, 'aprendido', 4, ${Date.now()}, ${Date.now()})`;
+      } else await sql`update sol.memoria set peso=least(peso+1,20), atualizado=${Date.now()} where id=${ja[0].id}`;
+    }
+  }
+  return { ok: true, titulo: t.title, aprendeu };
+}
+
 async function processNew() {
   const created: any[] = [];
   const nome = await userName();
@@ -885,7 +905,7 @@ async function today() {
   const d0 = startOfDay(), d1 = d0 + DAY;
   const tarefas = (await sql`select * from sol.tasks where status='aberta' or (status='feita' and done_at>=${d0})
       order by status='feita', case importance when 'alta' then 0 when 'media' then 1 else 2 end, coalesce(due_at, 9e15) limit 80`)
-    .map((t: any) => ({ id: t.id, titulo: t.title, origem: t.source, de: t.sender || "", prazo: prazoLabel(t.due_at), prazoMs: t.due_at || 0, importancia: t.importance, motivo: t.reason || "", feita: t.status === "feita", adiada: !!t.deferred, tema: t.theme || "" }));
+    .map((t: any) => ({ id: t.id, titulo: t.title, origem: t.source, de: t.sender || "", prazo: prazoLabel(t.due_at), prazoMs: t.due_at || 0, importancia: t.importance, motivo: t.reason || "", feita: t.status === "feita", adiada: !!t.deferred, tema: t.theme || "", avaliacao: t.feedback || 0 }));
   const agenda = [
     ...(await sql`select * from sol.events where start_at>=${d0} and start_at<${d1} order by start_at`).map((e: any) => ({ inicio: hm(e.start_at), inicioMs: e.start_at, titulo: e.subject, tipo: /foco|focus/i.test(e.subject) ? "foco" : "reuniao", detalhe: e.online ? "Reunião no Teams" : "Compromisso" })),
     ...tarefas.filter((t) => !t.feita && t.prazoMs >= d0 && t.prazoMs < d1).map((t) => ({ inicio: hm(t.prazoMs), inicioMs: t.prazoMs, titulo: `Prazo: ${t.titulo}`, tipo: "prazo", detalhe: `${t.importancia === "alta" ? "Alta" : t.importancia === "media" ? "Média" : "Baixa"} · ${SRC[t.origem] || ""}` })),
@@ -902,7 +922,8 @@ async function today() {
   const ativa = await gestaoAtiva();
   const [titulo, texto] = ativa ? SAUD[period()](ab.length, ab.filter((t) => t.importancia === "alta").length, feitas, tarefas.filter((t) => !t.feita).length)
     : ["Modo folga", "Pausei a leitura e os alertas. Aproveite, eu cuido de tudo quando você voltar."];
-  return { agora: Date.now(), periodo: period(), saudacao: { titulo, texto }, gestao: { ativa, proximaLeitura: await getS("proxima_leitura", 0), ultimaLeitura: await getS("ultima_leitura", 0) }, contagem, agenda, tarefas, temas, avisos };
+  const aprendizado = (await sql`select texto from sol.memoria where ativo and fonte='aprendido' order by atualizado desc limit 3`).map((m: any) => m.texto);
+  return { agora: Date.now(), periodo: period(), saudacao: { titulo, texto }, gestao: { ativa, proximaLeitura: await getS("proxima_leitura", 0), ultimaLeitura: await getS("ultima_leitura", 0) }, contagem, agenda, tarefas, temas, avisos, aprendizado, rotina: (await getS("rotina", "")) || "" };
 }
 
 /* ================= relatórios (painel) ================= */
@@ -998,6 +1019,7 @@ on("POST", "/api/app/tarefas/:id/acao", "app", ({ params, body }) => {
   if (body.acao === "concluir") return acoes.concluir(id);
   if (body.acao === "reabrir") return acoes.reabrir(id);
   if (body.acao === "adiar") return acoes.adiar(id, body.para || "amanha");
+  if (body.acao === "relevante" || body.acao === "irrelevante") return avaliar(id, body.acao === "relevante");
   return fail(400, "ação inválida");
 });
 on("POST", "/api/app/temas/:id/tarefa", "app", async ({ params }) => {

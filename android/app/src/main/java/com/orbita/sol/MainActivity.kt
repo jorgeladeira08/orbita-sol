@@ -213,7 +213,16 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
         refresh()
     }
     override fun onError(msg: String) { chat.add(Msg("sol", msg, agora())) }
-    override fun onDone() { vstate = ""; partial = ""; SolService.send(this, SolService.RETOMAR) }
+    override fun onDone() {
+        partial = ""
+        if (voice.continuar && Prefs.conversaContinua(this)) { // depois de responder, continua ouvindo (sem tocar de novo)
+            vstate = "ouvindo"
+            runCatching { android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 45).startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 90) }
+            lifecycleScope.launch { delay(260); voice.listen(continuacao = true) }
+            return
+        }
+        vstate = ""; SolService.send(this, SolService.RETOMAR)
+    }
 
     private fun openUrl(u: String) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } }
 
@@ -346,65 +355,24 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
     @Composable
     private fun Dia(now: Long) {
         val h = hoje ?: run { Vazio(); return }
-        val endOfDay = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 23); set(Calendar.MINUTE, 59) }.timeInMillis
-        LazyColumn(contentPadding = PaddingValues(16.dp)) {
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("outlook", "teams", "whatsapp").forEach { k ->
-                        Column(Modifier.weight(1f).border(1.dp, Line, RoundedCornerShape(14.dp)).padding(10.dp)) {
-                            Text(srcName(k), fontSize = 12.sp, color = Mut, fontWeight = FontWeight.Bold)
-                            Text("${h.contagem[k] ?: 0}", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Ink)
-                            Text("lidas hoje", fontSize = 12.sp, color = Mut)
-                        }
-                    }
-                }
-            }
-            item { Secao("Temas encontrados hoje", "emails e conversas") }
-            if (h.temas.isEmpty()) item { Text("Nada novo ainda. Eu leio tudo a cada 10 minutos.", color = Mut, fontSize = 14.sp) }
-            items(h.temas, key = { "t" + it.id }) { t ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(t.tema, fontWeight = FontWeight.Bold, color = Ink)
-                        Text(t.fontes, fontSize = 12.sp, color = Mut, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (t.podeCriar) TextButton(onClick = { temaTarefa(t.id) }) { Text("Criar tarefa", color = Coral, fontWeight = FontWeight.Bold) }
-                    else Text(t.status, fontSize = 12.sp, color = Ok, fontWeight = FontWeight.Bold)
-                }
-                HorizontalDivider(color = Line)
-            }
-            item { Secao("Agenda de hoje") }
-            if (h.agenda.isEmpty()) item { Text("Sem compromissos hoje.", color = Mut, fontSize = 14.sp) }
-            items(h.agenda) { e ->
-                val past = e.ms < now
-                Row(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
-                    Text(e.inicio, fontWeight = FontWeight.ExtraBold, color = if (past) Mut else if (e.tipo == "prazo") Coral else Ink, modifier = Modifier.width(58.dp))
-                    Column {
-                        Text(e.titulo, fontWeight = FontWeight.Bold, color = if (past) Mut else Ink)
-                        Text(e.detalhe, fontSize = 12.sp, color = Mut)
-                    }
-                }
-                HorizontalDivider(color = Line)
-            }
-            item { Secao("Tarefas e prazos", "${h.tarefas.count { !it.feita }} pendentes") }
-            items(h.tarefas, key = { it.id }) { t ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
-                    Checkbox(checked = t.feita, onCheckedChange = { acao(t.id, if (it) "concluir" else "reabrir") })
-                    Column(Modifier.weight(1f).padding(top = 10.dp)) {
-                        Text(t.titulo, fontWeight = FontWeight.Bold, color = if (t.feita) Mut else Ink,
-                            textDecoration = if (t.feita) TextDecoration.LineThrough else TextDecoration.None)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
-                            PriTag(t.importancia)
-                            Text("  ${srcName(t.origem)}${if (t.de.isNotBlank()) " · " + t.de else ""}", fontSize = 12.sp, color = Mut, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text(t.prazo + if (t.adiada) " · adiada por você" else "", fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                            color = if (t.prazo.startsWith("Atrasada")) priColor("alta") else Ink)
-                        if (!t.feita) TextButton(onClick = { acao(t.id, "adiar", if (t.prazoMs in 1..endOfDay) "amanha" else "segunda") },
-                            contentPadding = PaddingValues(0.dp)) { Text("Deixar para depois", fontSize = 13.sp, color = Indigo) }
-                    }
-                }
-                HorizontalDivider(color = Line)
-            }
-        }
+        DiaTela(h, now, AcoesDia(
+            concluir = { t -> acao(t.id, "concluir"); toast("Feito! ✓ ${t.titulo}") },
+            reabrir = { t -> acao(t.id, "reabrir") },
+            adiar = { t, para -> acao(t.id, "adiar", para); toast(if (para == "uma_hora") "Te lembro daqui a 1 hora" else "Adiado. Fica para depois.") },
+            avaliar = { t, util -> avaliar(t, util) },
+            temaParaTarefa = { id -> temaTarefa(id) },
+            falar = { tab = 2; talk() },
+        ))
+    }
+
+    /** 👍/👎 numa tarefa: a Sol aprende o que é relevante para você. */
+    private fun avaliar(t: Tarefa, util: Boolean) = lifecycleScope.launch {
+        try {
+            val r = org.json.JSONObject(Api(this@MainActivity).acao(t.id, if (util) "relevante" else "irrelevante"))
+            val aprendeu = r.optString("aprendeu").takeIf { it.isNotBlank() && it != "null" }
+            toast(aprendeu?.let { "Aprendi: $it" } ?: if (util) "Anotado! Vou dar mais atenção a coisas assim." else "Entendi, tirei da lista e vou dar menos atenção a isso.")
+        } catch (e: Exception) { toast(e.message) }
+        refresh()
     }
 
     private data class AlertItem(val titulo: String, val origem: String, val de: String, val importancia: String, val motivo: String)
