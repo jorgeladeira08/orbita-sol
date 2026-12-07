@@ -102,6 +102,7 @@ class SolService : Service(), SolVoice.Listener {
         busy = true
         stopWake()
         val bt = Audio.iniciar(this)
+        Bolha.mostrar(this, "falando")
         update("Sol: $texto")
         main.postDelayed({ voice.falar(texto, tom) }, if (bt) 700L else 150L)
     }
@@ -184,6 +185,15 @@ class SolService : Service(), SolVoice.Listener {
                         Notifier.show(this, mapOf("notif" to (1000 + a.optLong("id") % 100000).toString(), "id" to a.optLong("tarefa").toString(),
                             "nivel" to "media", "titulo" to a.optString("titulo"), "texto" to a.optString("texto")))
                         main.post { proximoRecado() }
+                        continue
+                    }
+                    if (a.optString("tipo") == "comando") { // pedido de voz: ligar, Waze, abrir app, alarme…
+                        val cmd = runCatching { JSONObject(a.optString("texto")) }.getOrDefault(JSONObject())
+                        val r = withContext(Dispatchers.IO) { Celular.executar(this@SolService, cmd) }
+                        runCatching {
+                            Api(this).postRapido("/api/app/resposta", JSONObject().put("id", a.optLong("id")).put("ok", r.ok).put("motivo", r.msg)
+                                .put("para", r.msg).put("conversas", org.json.JSONArray(r.opcoes)), 8)
+                        }
                         continue
                     }
                     if (a.optString("tipo") == "responder") { // pedido de voz: responder no WhatsApp/Teams
@@ -269,11 +279,13 @@ class SolService : Service(), SolVoice.Listener {
         busy = true
         stopWake()
         val bt = Audio.iniciar(this)
+        Bolha.mostrar(this, "ouvindo")
         runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70).startTone(ToneGenerator.TONE_PROP_ACK, 150) }
         update(if (bt) "Tô ouvindo pelo fone…" else "Tô ouvindo…")
         main.postDelayed({ voice.listen() }, if (bt) 900L else 300L) // o Bluetooth leva um instante para abrir o microfone
     }
 
+    override fun onState(state: String) = Bolha.estado(state)
     override fun onHeard(text: String) = update("Você: $text")
     override fun onReply(text: String, fontes: List<String>) = update("Sol: $text")
     override fun onError(msg: String) = update(msg)
@@ -284,6 +296,7 @@ class SolService : Service(), SolVoice.Listener {
             return
         }
         Audio.encerrar(this)
+        Bolha.esconderDepois()
         busy = false
         if (fila.isNotEmpty()) { main.postDelayed({ proximoRecado(); if (!busy) startWake() }, 400); return }
         main.postDelayed({ startWake() }, 500)

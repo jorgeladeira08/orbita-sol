@@ -57,6 +57,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +109,7 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
     private var vstate by mutableStateOf("")
     private var partial by mutableStateOf("")
     private var tab by mutableIntStateOf(0)
+    private var tempo by mutableStateOf<Tempo?>(null)
 
     private val perms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     private val scan = registerForActivityResult(ScanContract()) { r -> r.contents?.let { pair(Uri.parse(it)) } }
@@ -120,6 +123,8 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
         if (!Prefs.configured(this)) tab = 3
         intent?.data?.let { pair(it) }
         if (Prefs.configured(this)) SolService.start(this)
+        if (intent?.getIntExtra("aba", -1) == 2) tab = 2
+        lifecycleScope.launch { tempo = Clima.buscar(this@MainActivity) }
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Indigo, secondary = Coral, background = Color.White, surface = Color.White)) { Tela() }
         }
@@ -134,6 +139,7 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.data?.let { pair(it) }
+        if (intent.getIntExtra("aba", -1) == 2) { tab = 2; loadChat() }
     }
 
     /** Pareamento: orbita://parear?s=https://servidor&t=token (QR Code do painel). */
@@ -229,7 +235,11 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
         var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
         LaunchedEffect(Unit) {
             var n = 0
-            while (true) { delay(1000); now = System.currentTimeMillis(); n++; if (n % 60 == 0) refresh() }
+            while (true) {
+                delay(1000); now = System.currentTimeMillis(); n++
+                if (n % 60 == 0) refresh()
+                if (n % 1200 == 0) tempo = Clima.buscar(this@MainActivity)
+            }
         }
         val altas = hoje?.tarefas?.count { !it.feita && it.importancia == "alta" } ?: 0
         Scaffold(
@@ -278,10 +288,32 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                 )
                 Switch(checked = h?.ativa ?: true, onCheckedChange = { setGestao(it) })
             }
-            Spacer(Modifier.height(10.dp))
-            Text(h?.titulo ?: "Oi! Eu sou a Sol", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-            Text(h?.texto ?: erro ?: if (Prefs.configured(this@MainActivity)) "Conectando…" else "Vamos configurar? Abra Ajustes.", color = Color.White, fontSize = 15.sp)
-            if (erro != null && h != null) Text("Sem conexão agora: $erro", color = Color.White, fontSize = 12.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(h?.titulo ?: "Oi! Eu sou a Sol", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(h?.texto ?: erro ?: if (Prefs.configured(this@MainActivity)) "Conectando…" else "Vamos configurar? Abra Ajustes.", color = Color.White, fontSize = 15.sp)
+                    if (erro != null && h != null) Text("Sem conexão agora: $erro", color = Color.White, fontSize = 12.sp)
+                }
+                val tudoFeito = h != null && h.tarefas.isNotEmpty() && h.tarefas.none { !it.feita && it.prazoMs in 1 until (now + 86_400_000) }
+                SolMascote(if (vstate.isNotEmpty()) vstate else if (tudoFeito) "feliz" else "", Modifier.clickable { tab = 2; talk() }, 104.dp)
+            }
+            tempo?.let { t ->
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 10.dp).background(Color(0x2BFFFFFF), RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(t.icone, fontSize = 30.sp)
+                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                        Text("${t.temp}° · ${t.descricao}", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                        Text("${t.lugar} · máx ${t.max}° mín ${t.min}°${if (t.chuva >= 20) " · chuva ${t.chuva}%" else ""}", color = Color.White, fontSize = 12.sp)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("Amanhã ${Clima.icone(t.amanhaCodigo)}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("${t.amanhaMax}°/${t.amanhaMin}°${if (t.amanhaChuva >= 20) " · ${t.amanhaChuva}%" else ""}", color = Color.White, fontSize = 12.sp)
+                    }
+                }
+            }
             Text(
                 if (Prefs.wakeOn(this@MainActivity)) "Diga \"${Prefs.wakePhrase(this@MainActivity)}\" ou toque no microfone" else "Toque no microfone para falar comigo",
                 color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
@@ -416,6 +448,9 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
         val list = rememberLazyListState()
         LaunchedEffect(chat.size) { if (chat.isNotEmpty()) list.animateScrollToItem(chat.size - 1) }
         Column(Modifier.fillMaxSize()) {
+            if (vstate.isNotEmpty() || chat.isEmpty()) Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
+                SolMascote(vstate, Modifier.clickable { talk() }, 132.dp)
+            }
             LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (chat.isEmpty()) item {
@@ -613,6 +648,29 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                                     label = { Text("$nome · $jeito", fontSize = 13.sp) })
                             }
                         }
+                    }
+                }
+            }
+
+            item { Secao("Controle do celular pela voz") }
+            item {
+                var tick by remember { mutableIntStateOf(0) }
+                LaunchedEffect(Unit) { while (true) { delay(2000); tick++ } }
+                key(tick) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Peça: \"liga para o Alex\", \"me leva pra base no Waze\", \"abre o Teams\", \"alarme às 6\", \"timer de 10 minutos\", \"toca uma música animada\", \"como vai estar o tempo amanhã?\".", fontSize = 13.sp, color = Mut)
+                        val ligOk = granted(Manifest.permission.CALL_PHONE) && granted(Manifest.permission.READ_CONTACTS)
+                        OutlinedButton(onClick = { perms.launch(arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS)) }) {
+                            Text(if (ligOk) "Ligações e contatos ✓" else "Permitir ligações e contatos")
+                        }
+                        OutlinedButton(onClick = { perms.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION)); lifecycleScope.launch { delay(2500); tempo = Clima.buscar(ctx, forcar = true) } }) {
+                            Text(if (Clima.permitido(ctx)) "Localização para o clima ✓" else "Permitir localização aproximada (clima)")
+                        }
+                        OutlinedButton(onClick = {
+                            runCatching { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
+                        }) { Text(if (Bolha.permitida(ctx)) "Aparecer sobre outros apps ✓" else "Permitir \"Aparecer sobre outros apps\"") }
+                        Text("A última permissão faz a Sol aparecer como uma bolinha flutuante enquanto conversa com você, e é o que o Android exige para ela abrir o Waze ou outros apps sem você tocar na tela. Toque na bolinha para abrir a conversa; arraste para mudar de lugar.",
+                            fontSize = 13.sp, color = Mut)
                     }
                 }
             }

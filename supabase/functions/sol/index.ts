@@ -602,8 +602,11 @@ Sua resposta será FALADA, muitas vezes enquanto o usuário DIRIGE:
 - Se tiver várias coisas, diga quantas são e as 2 ou 3 mais importantes, e ofereça o resto.
 
 Ferramentas: ver o dia, ler as mensagens recentes, buscar nas mensagens, criar, concluir e adiar tarefas, fechar o dia, pausar ou retomar a gestão, pesquisar na internet e responder no WhatsApp.
-- Pesquise na internet sempre que envolver informação atual (trânsito, clima, notícias, preços, horários, endereços) ou algo que você não sabe com certeza.
+- Pesquise na internet sempre que envolver informação atual (trânsito, notícias, preços, horários, endereços) ou algo que você não sabe com certeza.
 - Responder no WhatsApp: primeiro leia de volta para quem vai e o texto, e pergunte "Mando?". Só chame responder_whatsapp depois que ele confirmar (sim, manda, pode mandar). Se ele mudar o texto, confirme de novo.
+- Celular: navegar, abrir app, alarme, timer e música: faça direto e confirme em uma frase ("Abrindo o Waze para a base."). Ligar: confirme antes ("Ligo para Fulano?") e só ligue depois do sim. whatsapp_novo abre a conversa com o texto pronto; avise que ele precisa tocar em enviar (só responder_whatsapp envia sozinho).
+- Só diga que fez algo no celular se a ferramenta devolver ok: true; se der erro, diga que não deu e o motivo. Se vierem opções (vários contatos), pergunte qual.
+- Clima: use a ferramenta clima e responda curto (temperatura, chuva, se leva guarda-chuva).
 - Só diga que mandou se responder_whatsapp devolver ok: true. Se der erro, diga claramente que NÃO foi e o motivo. Só dá para responder conversas que mandaram mensagem recentemente (a notificação precisa estar no celular).
 - Nunca invente mensagens, pessoas, prazos ou números. Se não encontrar, diga.
 Se a resposta trata de algo urgente ou de alta importância, comece com a marca #urgente. Se o usuário parecer cansado, ansioso ou sobrecarregado, comece com a marca #apoio, acolha e ofereça aliviar a agenda. Se ele contou uma conquista ou concluiu algo, comece com #elogio e comemore em uma frase. Caso contrário, sem marca.`;
@@ -615,6 +618,14 @@ const TOOLS = [
   { name: "adiar_tarefa", description: "Adia uma tarefa por decisão do usuário.", input_schema: { type: "object", properties: { id: { type: "integer" }, para: { type: "string", description: "uma_hora, amanha, segunda ou data ISO 8601" } }, required: ["id", "para"] } },
   { name: "fechar_dia", description: "Lista o que tinha prazo até hoje e continua aberto.", input_schema: { type: "object", properties: {} } },
   { name: "gestao", description: "Pausa (modo folga) ou retoma a leitura automática.", input_schema: { type: "object", properties: { ativa: { type: "boolean" } }, required: ["ativa"] } },
+  { name: "celular", description: "Faz ações no celular do usuário: ligar para um contato ou número, navegar até um endereço no Waze (ou Maps), abrir um aplicativo, criar alarme, iniciar timer, tocar música ou abrir uma conversa nova no WhatsApp com texto pronto.", input_schema: { type: "object", properties: {
+    acao: { type: "string", enum: ["ligar", "navegar", "abrir_app", "alarme", "timer", "musica", "whatsapp_novo"] },
+    alvo: { type: "string", description: "ligar/whatsapp_novo: nome do contato ou número; navegar: endereço ou lugar; abrir_app: nome do app; musica: o que tocar; alarme/timer: rótulo opcional" },
+    app: { type: "string", enum: ["waze", "maps"], description: "só para navegar (padrão waze)" },
+    texto: { type: "string", description: "whatsapp_novo: a mensagem" },
+    hora: { type: "string", description: "alarme: HH:MM" },
+    minutos: { type: "number", description: "timer: duração em minutos" } }, required: ["acao"] } },
+  { name: "clima", description: "Previsão do tempo agora e nos próximos dias (onde o usuário está, ou num lugar citado).", input_schema: { type: "object", properties: { lugar: { type: "string" } } } },
   { name: "lembrar", description: "Guarda na memória algo que o usuário ensinou: quem é quem, o que é importante ou não, hábitos, preferências.", input_schema: { type: "object", properties: { texto: { type: "string" }, tipo: { type: "string", enum: ["pessoa", "rotina", "relevancia", "irrelevante", "preferencia", "perfil"] } }, required: ["texto", "tipo"] } },
   { name: "esquecer", description: "Apaga da memória algo que o usuário pediu para esquecer.", input_schema: { type: "object", properties: { sobre: { type: "string" } }, required: ["sobre"] } },
   { name: "o_que_sei", description: "Lista o que a Sol já sabe e aprendeu sobre o usuário e a rotina dele.", input_schema: { type: "object", properties: {} } },
@@ -622,6 +633,41 @@ const TOOLS = [
   { name: "responder_whatsapp", description: "Envia uma resposta no WhatsApp para um contato ou grupo que mandou mensagem recentemente. Só use depois de o usuário confirmar o texto.", input_schema: { type: "object", properties: { contato: { type: "string", description: "Nome do contato ou do grupo, como aparece na mensagem" }, texto: { type: "string" } }, required: ["contato", "texto"] } },
   { name: "pesquisar_web", description: "Pesquisa na internet informação atual: notícias, preços, horários, endereços, fatos que você não sabe com certeza.", input_schema: { type: "object", properties: { pergunta: { type: "string" } }, required: ["pergunta"] } },
 ];
+// Espera o celular confirmar que executou (ligação, Waze, WhatsApp…)
+async function esperarCelular(id: number, segundos = 20) {
+  for (let i = 0; i < segundos; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const r = await getS<any>(`resp_${id}`);
+    if (r) {
+      await sql`delete from sol.settings where key=${`resp_${id}`}`;
+      return r.ok ? { ok: true, feito: r.para || "feito" }
+        : { ok: false, erro: r.motivo || "não consegui", opcoes: r.conversas || [], dica: "Diga ao usuário que NÃO foi feito e o motivo. Se houver opções, pergunte qual." };
+    }
+  }
+  return { ok: false, erro: "o celular não respondeu (sem internet ou app fechado)", dica: "Diga que NÃO conseguiu confirmar." };
+}
+
+// Previsão do tempo grátis (Open-Meteo, sem chave): lugar falado ou a localização do celular
+const WMO: Record<number, string> = { 0: "céu limpo", 1: "quase limpo", 2: "parcialmente nublado", 3: "nublado", 45: "neblina", 48: "neblina", 51: "garoa fraca", 53: "garoa", 55: "garoa forte", 61: "chuva fraca", 63: "chuva", 65: "chuva forte", 80: "pancadas de chuva", 81: "pancadas de chuva", 82: "pancadas fortes", 95: "trovoadas", 96: "trovoadas com granizo", 99: "trovoadas com granizo" };
+async function clima(lugar?: string) {
+  let lat = -23.8303, lon = -46.7275, nome = "Parelheiros";
+  const loc = await getS<any>("local");
+  if (loc?.lat) { lat = loc.lat; lon = loc.lon; nome = loc.nome || "sua localização"; }
+  if (lugar && !/aqui|onde estou|minha/i.test(lugar)) {
+    const g: any = await (await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(lugar)}&count=1&language=pt&countryCode=BR`, { signal: AbortSignal.timeout(8000) })).json().catch(() => ({}));
+    if (g.results?.[0]) { lat = g.results[0].latitude; lon = g.results[0].longitude; nome = g.results[0].name; }
+  }
+  const j: any = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,weather_code,precipitation&hourly=precipitation_probability&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&timezone=America%2FSao_Paulo&forecast_days=3`, { signal: AbortSignal.timeout(8000) })).json().catch(() => ({}));
+  if (!j.current) return { erro: "a previsão não respondeu agora" };
+  const h = new Date(Date.now() + OFF).getUTCHours();
+  const chuvaProx = (j.hourly?.precipitation_probability || []).slice(h, h + 6);
+  return {
+    lugar: nome, agora: `${Math.round(j.current.temperature_2m)} graus, sensação de ${Math.round(j.current.apparent_temperature)}, ${WMO[j.current.weather_code] || ""}`,
+    proximas_6h_chance_de_chuva_max: chuvaProx.length ? Math.max(...chuvaProx) : null,
+    dias: (j.daily?.time || []).map((d: string, i: number) => ({ dia: i === 0 ? "hoje" : i === 1 ? "amanhã" : d, max: Math.round(j.daily.temperature_2m_max[i]), min: Math.round(j.daily.temperature_2m_min[i]), chuva: j.daily.precipitation_probability_max[i], tempo: WMO[j.daily.weather_code[i]] || "" })),
+  };
+}
+
 const EXEC: Record<string, (i: any) => Promise<unknown>> = {
   ver_dia: async () => {
     const d0 = startOfDay();
@@ -646,6 +692,13 @@ const EXEC: Record<string, (i: any) => Promise<unknown>> = {
     const r = await sql`select source,sender,subject,text,received_at from sol.items where received_at>${desde} ${o ? sql`and source=${o}` : sql``} order by received_at desc limit 15`;
     return r.length ? r.map((i: any) => ({ origem: SRC[i.source], de: i.sender, quando: hm(i.received_at), assunto: i.subject, texto: String(i.text).slice(0, 300) })) : { resultado: "nenhuma mensagem nesse período" };
   },
+  celular: async (i) => {
+    const acao = String(i.acao || "");
+    if (!["ligar", "navegar", "abrir_app", "alarme", "timer", "musica", "whatsapp_novo"].includes(acao)) return { erro: "ação desconhecida" };
+    const id = await push({ tipo: "comando", nivel: "baixa", titulo: acao, texto: JSON.stringify(i).slice(0, 1500) });
+    return await esperarCelular(id);
+  },
+  clima: async ({ lugar }) => clima(lugar),
   responder_whatsapp: async ({ contato, texto }) => {
     const c = String(contato || "").trim(), t = String(texto || "").trim();
     if (!c || !t) return { erro: "faltou o contato ou o texto" };
@@ -984,6 +1037,12 @@ on("POST", "/api/app/whatsapp", "app", async ({ body }) => {
     n += r.count;
   }
   return { ok: true, novas: n };
+});
+// Localização aproximada do celular (para a previsão do tempo)
+on("POST", "/api/app/local", "app", async ({ body }) => {
+  const lat = Number(body.lat), lon = Number(body.lon);
+  if (Number.isFinite(lat) && Number.isFinite(lon)) await setS("local", { lat: Math.round(lat * 100) / 100, lon: Math.round(lon * 100) / 100, nome: String(body.nome || "").slice(0, 60) });
+  return { ok: true };
 });
 // Confirmação do celular para "responder no WhatsApp"
 on("POST", "/api/app/resposta", "app", async ({ body }) => {
