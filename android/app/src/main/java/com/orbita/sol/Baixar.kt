@@ -19,6 +19,10 @@ import java.util.zip.ZipInputStream
  */
 object Baixar {
     private val trava = Mutex()
+
+    /** Acha a pasta do modelo em qualquer nível (o zip pode vir com uma ou mais pastas por fora). */
+    fun acharPasta(raiz: File, marca: (File) -> Boolean): File? =
+        raiz.takeIf { it.isDirectory }?.walkTopDown()?.maxDepth(4)?.filter { it.isDirectory }?.firstOrNull(marca)
     private val http by lazy { OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build() }
 
     /** Garante que [destino] tem o conteúdo do zip; [pronto] diz se já está completo. */
@@ -41,13 +45,17 @@ object Baixar {
                         ZipInputStream(tmp.inputStream()).use { zip ->
                             var e = zip.nextEntry
                             while (e != null) {
-                                val f = File(destino, e.name)
+                                val f = File(destino, e.name.replace('\\', '/')) // zips feitos no Windows usam "\\"
                                 if (!f.canonicalPath.startsWith(destino.canonicalPath)) throw SecurityException("zip inválido")
                                 if (e.isDirectory) f.mkdirs() else { f.parentFile?.mkdirs(); f.outputStream().use { zip.copyTo(it) } }
                                 e = zip.nextEntry
                             }
                         }
-                        if (!pronto()) throw IllegalStateException("os arquivos do modelo vieram incompletos")
+                        if (!pronto()) {
+                            val lista = destino.walkTopDown().maxDepth(3).filter { it != destino }.take(25)
+                                .joinToString(", ") { it.relativeTo(destino).path + if (it.isDirectory) "/" else "" }
+                            throw IllegalStateException("os arquivos do modelo vieram incompletos [${tmp.length() / 1024} KB; conteúdo: $lista]")
+                        }
                         return@withContext
                     } catch (e: Exception) {
                         ultimoErro = e

@@ -29,9 +29,9 @@ object VozDono {
     @Volatile private var modelo: SpeakerModel? = null
 
     private fun root(c: Context) = File(c.filesDir, "vosk-spk")
-    private fun dir(c: Context): File? =
-        root(c).listFiles()?.firstOrNull { File(it, "final.ext.raw").exists() || File(it, "mfcc.conf").exists() }
-            ?: root(c).takeIf { File(it, "mfcc.conf").exists() || File(it, "final.ext.raw").exists() }
+    private fun dir(c: Context): File? = Baixar.acharPasta(root(c)) { d ->
+        File(d, "mfcc.conf").exists() || File(d, "final.ext.raw").exists()
+    }
     private fun sp(c: Context) = c.getSharedPreferences("sol_voz", Context.MODE_PRIVATE)
 
     fun cadastrada(c: Context) = sp(c).getString("perfil", null) != null

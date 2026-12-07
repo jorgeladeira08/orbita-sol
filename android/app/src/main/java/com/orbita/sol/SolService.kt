@@ -45,8 +45,9 @@ object VoskModel {
     @Volatile private var model: Model? = null
 
     private fun root(c: Context) = File(c.filesDir, "vosk-pt")
-    private fun modelDir(c: Context): File? =
-        root(c).listFiles()?.firstOrNull { File(it, "conf").exists() } ?: root(c).takeIf { File(it, "conf").exists() }
+    private fun modelDir(c: Context): File? = Baixar.acharPasta(root(c)) { d ->
+        File(d, "conf").isDirectory || File(d, "am").isDirectory || File(d, "final.mdl").exists()
+    }
 
     fun ready(c: Context) = modelDir(c) != null
 
