@@ -659,6 +659,18 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                 }) { Text(if (agendaOk) "Agenda conectada ✓ (atualizar agora)" else "Permitir ler e marcar na agenda do celular") }
             }
             item {
+                var imgOk by remember { mutableStateOf(Imagens.permitidoGaleria(ctx)) }
+                var img by remember { mutableStateOf(Prefs.lerImagens(ctx)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Ler fotos, prints e gráficos do WhatsApp (foco na Base Parelheiros)", Modifier.weight(1f), fontWeight = FontWeight.Bold, color = Ink)
+                    Switch(checked = img, onCheckedChange = { img = it; Prefs.setLerImagens(ctx, it) })
+                }
+                if (!imgOk) OutlinedButton(onClick = {
+                    perms.launch(arrayOf(if (android.os.Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE))
+                    lifecycleScope.launch { delay(1500); imgOk = Imagens.permitidoGaleria(ctx) }
+                }) { Text("Permitir ver as fotos (escolha \"Permitir tudo\")") }
+            }
+            item {
                 Text("Como funciona: instale os apps Outlook e Teams no celular com a conta da empresa e deixe as notificações deles ligadas. Eu leio o que aparece nas notificações (remetente, assunto e o começo da mensagem). Para a agenda, no app Outlook vá em Configurações › sua conta › Sincronizar calendários, e permita acima. Se a empresa esconder o conteúdo das notificações, eu só vejo \"Nova mensagem\" e aviso você.",
                     fontSize = 13.sp, color = Mut)
             }

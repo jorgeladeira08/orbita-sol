@@ -25,6 +25,9 @@ class WhatsAppListener : NotificationListenerService() {
             "com.microsoft.office.outlook" to "outlook", "com.microsoft.teams" to "teams", "com.microsoft.teams2" to "teams")
         private val IGNORAR = Regex("""^(\d+ (novas )?mensage(m|ns)( novas)?( de \d+ conversas)?|\d+ new messages?.*|Verificando novas mensagens|Checking for new messages|Chamada de voz.*|Chamada de vídeo.*|Ligação perdida.*|Missed (voice|video) call.*|Sincronizando.*|Syncing.*|Procurando novas mensagens.*|Buscando novas mensagens.*|Conectando.*|Fazendo backup.*|Backup.*|Reconectando.*|Chamada em andamento.*|Reunião em andamento.*|Ongoing call.*|Connecting.*|\d+ (novos e-?mails|new emails?).*|Você tem \d+ .*|Teams (está|is) .*|Reunião (iniciada|começou).*)$""", RegexOption.IGNORE_CASE)
 
+        private val FOTO = Regex("""^\s*(📷|🖼️?)\s*(Foto|Imagem|Photo|Image)?\s*$""", RegexOption.IGNORE_CASE)
+        private val FOTO_TEM = Regex("""(📷|🖼️?)\s*(Foto|Imagem|Photo|Image)?""", RegexOption.IGNORE_CASE)
+
         /** Última ação "Responder" de cada conversa (nome visível -> ação, quando). */
         private val respostas = java.util.concurrent.ConcurrentHashMap<String, Triple<String, Notification.Action, Long>>()
         @Volatile private var inst: WhatsAppListener? = null
@@ -100,7 +103,12 @@ class WhatsAppListener : NotificationListenerService() {
             val grupo = if (style.isGroupConversation) style.conversationTitle?.toString() else null
             for (m in style.messages) {
                 val de = m.person?.name?.toString() ?: continue // sem remetente = mensagem sua
-                add(novas, origem, de, m.text?.toString(), m.timestamp, grupo, null)
+                // foto, print ou gráfico: a Sol interpreta a imagem
+                if (origem == "whatsapp" && m.dataMimeType?.startsWith("image/") == true && m.dataUri != null)
+                    Imagens.daNotificacao(this, null, m.dataUri, de, grupo, m.text?.toString()?.takeUnless { FOTO.matches(it.trim()) }, m.timestamp)
+                else if (origem == "whatsapp" && FOTO_TEM.containsMatchIn(m.text?.toString().orEmpty()) && m === style.messages.last())
+                    imagemDaNotificacao(n)?.let { Imagens.daNotificacao(this, it, null, de, grupo, m.text?.toString()?.replace(FOTO_TEM, "")?.trim(), m.timestamp) }
+                add(novas, origem, de, m.text?.toString()?.takeUnless { FOTO.matches(it.trim()) }, m.timestamp, grupo, null)
             }
         } else {
             val ex = n.extras
@@ -135,6 +143,14 @@ class WhatsAppListener : NotificationListenerService() {
             }
         }
     }
+
+    private fun imagemDaNotificacao(n: Notification): android.graphics.Bitmap? = runCatching {
+        val ex = n.extras
+        @Suppress("DEPRECATION")
+        (ex.getParcelable(Notification.EXTRA_PICTURE) as? android.graphics.Bitmap)
+            ?: (ex.getParcelable<android.graphics.drawable.Icon>(Notification.EXTRA_PICTURE_ICON))?.loadDrawable(this)
+                ?.let { d -> (d as? android.graphics.drawable.BitmapDrawable)?.bitmap }
+    }.getOrNull()
 
     private fun add(out: JSONArray, origem: String, de: String, texto: String?, quando: Long, grupo: String?, assunto: String?) {
         val t = texto?.trim().orEmpty()

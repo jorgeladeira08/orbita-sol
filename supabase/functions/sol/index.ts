@@ -477,6 +477,7 @@ Importância:
 - alta: prazo em até 24h, pedido de cliente ou de liderança/diretoria, palavras como urgente/hoje/agora/ASAP, risco de prejuízo.
 - media: prazo em até 3 dias, afeta outra tarefa, compromisso pessoal com data.
 - baixa: sem prazo, informativo, reconhecimento.
+Mensagens que começam com [Imagem] são fotos, prints ou gráficos já descritos por outra IA. Se a descrição trouxer "BASE PARELHEIROS:" com resultado abaixo da meta, pior que as outras bases, cobrança ou prazo, é alta; se só mostrar a base bem posicionada, entra como informativo com o número principal no título. Nunca ignore imagem que cite a Base Parelheiros.
 Prazo: converta referências ("até quinta", "amanhã às 10h", "fim do dia") em data e hora ISO 8601 com fuso -03:00 a partir de agora. Fim do dia = 18:00. Sem prazo = null.
 Não duplique: se a mensagem trata de uma tarefa já aberta, use atualiza_tarefa_id com o id dela.
 Mensagens sem ação (avisos, confirmações, elogios, conversa social) entram com informativo=true. Elogios ao usuário: também reconhecimento=true.
@@ -1088,6 +1089,49 @@ on("POST", "/api/app/whatsapp", "app", async ({ body }) => {
     n += r.count;
   }
   return { ok: true, novas: n };
+});
+// Fotos, prints e gráficos do WhatsApp: a IA com visão transforma em texto, com foco na Base Parelheiros
+const VISAO: Partial<Record<ProvOAI, string[]>> = {
+  gemini: ["gemini-3.1-flash-lite", "gemma-4-31b-it", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+  cloudflare: ["@cf/meta/llama-4-scout-17b-16e-instruct"],
+};
+async function verImagem(b64: string, contexto: string) {
+  const perfil = (await memoriaTexto(15).catch(() => "")) || "";
+  const pedido = `Você é a assistente do coordenador da Base Parelheiros da Enel SP. Analise a imagem recebida no WhatsApp (${contexto}).
+O que ele sabe sobre a rotina: ${perfil.slice(0, 900)}
+Responda em português do Brasil, em até 120 palavras, só com fatos visíveis:
+- O que é (gráfico, tabela, print de sistema, foto de campo, ofício, escala, mapa…).
+- Transcreva os números, datas, prazos e nomes importantes. Em gráfico ou ranking, diga a tendência e quem está melhor e pior.
+- Se aparecer a Base Parelheiros (ou "Parelheiros", "BP"), comece com "BASE PARELHEIROS:" e diga a posição ou o resultado dela, se está abaixo da meta ou pior que as outras, e o que exige ação.
+- Se houver pedido, cobrança ou prazo, diga claramente.
+Se for figurinha, meme, selfie, bom dia ou algo sem relação com o trabalho, responda apenas: IRRELEVANTE.`;
+  const body = { messages: [{ role: "user", content: [{ type: "text", text: pedido }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}` } }] }], max_tokens: 500, temperature: 0.1 };
+  for (const c of await chaves("dicas")) {
+    const ms = VISAO[c.p as ProvOAI]; if (!ms) continue;
+    try {
+      const j = await oaiCall(c.p as ProvOAI, ms, body, c.k);
+      const t = String(j.choices?.[0]?.message?.content || "").trim();
+      if (t) return t;
+    } catch { /* próxima */ }
+  }
+  return null;
+}
+on("POST", "/api/app/imagem", "app", async ({ body }) => {
+  const b64 = String(body.imagem || "");
+  if (!b64 || b64.length > 2_500_000) fail(400, "imagem inválida");
+  const id = String(body.id || "").slice(0, 120);
+  const [ja] = await sql`select 1 from sol.items where ext_id=${"wa:" + id}`;
+  if (ja) return { ok: true, repetida: true };
+  const de = String(body.de || "WhatsApp").slice(0, 120), grupo = body.conversa ? String(body.conversa).slice(0, 100) : null;
+  const legenda = body.legenda ? String(body.legenda).slice(0, 500) : "";
+  const desc = await verImagem(b64, [grupo ? `grupo ${grupo}` : "", `enviada por ${de}`, legenda ? `legenda: ${legenda}` : ""].filter(Boolean).join(", "));
+  if (desc === null) fail(503, "IA de imagem indisponível agora"); // o celular guarda e tenta depois
+  if (/^IRRELEVANTE/i.test(desc!)) return { ok: true, relevante: false };
+  const texto = `[Imagem${legenda ? `: ${legenda}` : ""}] ${desc}`;
+  await sql`insert into sol.items(source,ext_id,sender,subject,text,received_at)
+    values('whatsapp', ${"wa:" + id}, ${de}, ${grupo ? `Grupo ${grupo}` : "Imagem no WhatsApp"}, ${texto.slice(0, 3000)}, ${Number(body.quando) || Date.now()})
+    on conflict (ext_id) do nothing`;
+  return { ok: true, relevante: true, parelheiros: /BASE PARELHEIROS/i.test(desc!) };
 });
 // Avisos do próprio aplicativo (não são mensagens de gente): nunca viram tarefa nem alerta
 const LIXO = /^(procurando novas mensagens|verificando (novas )?mensagens|conectando|reconectando|aguardando (rede|conex)|backup|sincroniz|atualizando|baixando|enviando (mensagem|arquivo)|\d+ (novas )?mensagens? (de|em) \d+ conversas?|chamada (perdida|de voz|de vídeo)|tocando|em chamada|reunião em andamento|whatsapp web (está )?ativo)/i;
