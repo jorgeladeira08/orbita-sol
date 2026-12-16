@@ -23,7 +23,7 @@ class WhatsAppListener : NotificationListenerService() {
     companion object {
         private val PKGS = mapOf("com.whatsapp" to "whatsapp", "com.whatsapp.w4b" to "whatsapp",
             "com.microsoft.office.outlook" to "outlook", "com.microsoft.teams" to "teams", "com.microsoft.teams2" to "teams")
-        private val IGNORAR = Regex("""^(\d+ (novas )?mensage(m|ns)( novas)?( de \d+ conversas)?|\d+ new messages?.*|Verificando novas mensagens|Checking for new messages|Chamada de voz.*|Chamada de vídeo.*|Ligação perdida.*|Missed (voice|video) call.*|Sincronizando.*|Syncing.*|\d+ (novos e-?mails|new emails?).*|Você tem \d+ .*|Teams (está|is) .*|Reunião (iniciada|começou).*)$""", RegexOption.IGNORE_CASE)
+        private val IGNORAR = Regex("""^(\d+ (novas )?mensage(m|ns)( novas)?( de \d+ conversas)?|\d+ new messages?.*|Verificando novas mensagens|Checking for new messages|Chamada de voz.*|Chamada de vídeo.*|Ligação perdida.*|Missed (voice|video) call.*|Sincronizando.*|Syncing.*|Procurando novas mensagens.*|Buscando novas mensagens.*|Conectando.*|Fazendo backup.*|Backup.*|Reconectando.*|Chamada em andamento.*|Reunião em andamento.*|Ongoing call.*|Connecting.*|\d+ (novos e-?mails|new emails?).*|Você tem \d+ .*|Teams (está|is) .*|Reunião (iniciada|começou).*)$""", RegexOption.IGNORE_CASE)
 
         /** Última ação "Responder" de cada conversa (nome visível -> ação, quando). */
         private val respostas = java.util.concurrent.ConcurrentHashMap<String, Triple<String, Notification.Action, Long>>()
@@ -88,6 +88,10 @@ class WhatsAppListener : NotificationListenerService() {
         if (origem != "whatsapp" && !Prefs.lerMicrosoft(this)) return
         val n = sbn.notification
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        // notificações técnicas (chamada em andamento, "procurando novas mensagens", backup, reunião conectando…) não são recados
+        if (sbn.isOngoing || n.flags and (Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_ONGOING_EVENT) != 0) return
+        if (n.category in setOf(Notification.CATEGORY_CALL, Notification.CATEGORY_PROGRESS, Notification.CATEGORY_SERVICE,
+                Notification.CATEGORY_STATUS, Notification.CATEGORY_TRANSPORT, Notification.CATEGORY_SYSTEM, Notification.CATEGORY_MISSED_CALL)) return
         val novas = JSONArray()
         val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
         val ehGrupo = style?.isGroupConversation == true
@@ -109,7 +113,10 @@ class WhatsAppListener : NotificationListenerService() {
         if (novas.length() > 0) {
             Fila.add(this, novas); Fila.enviar(this)
             // no fone/carro, a Sol conta na hora as mensagens de conversas individuais
-            if (origem != "outlook" && !ehGrupo && Prefs.falarRecados(this) && Prefs.falarWhats(this) && Audio.foneConectado(this)) {
+            val deApp = Regex("^(whatsapp|whatsapp business|teams|microsoft teams|outlook)$", RegexOption.IGNORE_CASE)
+            val ultimaDe = novas.getJSONObject(novas.length() - 1).optString("de")
+            if (style != null && !deApp.matches(ultimaDe.trim()) &&
+                origem != "outlook" && !ehGrupo && Prefs.falarRecados(this) && Prefs.falarWhats(this) && Audio.foneConectado(this)) {
                 val app = if (origem == "teams") "Teams" else "WhatsApp"
                 val ultima = novas.getJSONObject(novas.length() - 1)
                 val de = ultima.optString("de").substringBefore(" (")

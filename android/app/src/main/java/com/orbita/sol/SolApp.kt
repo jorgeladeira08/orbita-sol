@@ -20,7 +20,7 @@ class SolApp : Application() {
     companion object {
         const val CH_ALTA = "sol_alta_v1"
         const val CH_GERAL = "sol_geral"
-        const val CH_ESCUTA = "sol_escuta"
+        const val CH_ESCUTA = "sol_servico_v2"
     }
 
     override fun onCreate() {
@@ -36,7 +36,10 @@ class SolApp : Application() {
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
         })
         nm.createNotificationChannel(NotificationChannel(CH_GERAL, "Avisos e resumos", NotificationManager.IMPORTANCE_DEFAULT))
-        nm.createNotificationChannel(NotificationChannel(CH_ESCUTA, "Sol conectada", NotificationManager.IMPORTANCE_LOW))
+        nm.deleteNotificationChannel("sol_escuta") // canal antigo (podia ser anunciado pelo carro)
+        nm.createNotificationChannel(NotificationChannel(CH_ESCUTA, "Sol em segundo plano (silenciosa)", NotificationManager.IMPORTANCE_MIN).apply {
+            setSound(null, null); enableVibration(false); setShowBadge(false)
+        })
     }
 }
 

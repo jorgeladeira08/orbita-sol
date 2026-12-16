@@ -33,7 +33,7 @@ object Prefs {
     fun setConversaContinua(c: Context, on: Boolean) = sp(c).edit().putBoolean("continua", on).apply()
     fun falarRecados(c: Context) = sp(c).getBoolean("falarRecados", true)
     fun setFalarRecados(c: Context, on: Boolean) = sp(c).edit().putBoolean("falarRecados", on).apply()
-    fun falarWhats(c: Context) = sp(c).getBoolean("falarWhats", true)
+    fun falarWhats(c: Context) = sp(c).getBoolean("falarWhats", false)
     fun setFalarWhats(c: Context, on: Boolean) = sp(c).edit().putBoolean("falarWhats", on).apply()
     fun voz(c: Context) = sp(c).getString("voz", "Leda")!!
     fun setVoz(c: Context, v: String) = sp(c).edit().putString("voz", v).apply()

@@ -135,7 +135,7 @@ object VozDono {
         val v = vetor(resultado.optJSONArray("spk")) ?: return false
         if (v.size != perfil.size) return false
         val sim = cos(v, perfil)
-        val limite = when (rigor(c)) { 0 -> 0.28f; 2 -> 0.50f; else -> 0.38f }
+        val limite = when (rigor(c)) { 0 -> 0.30f; 2 -> 0.55f; else -> 0.43f }
         if (sim < limite) return false
         // aprende aos poucos com o seu jeito de chamar no dia a dia (carro, fone, cansado…)
         val novo = FloatArray(perfil.size) { perfil[it] * 0.9f + v[it] * 0.1f }
