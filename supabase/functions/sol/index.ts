@@ -158,7 +158,7 @@ function esquema(x: any): any {
   return o;
 }
 
-async function oaiCall(p: ProvOAI, models: string[], body: Record<string, unknown>, key: string) {
+async function oaiCall(p: ProvOAI, models: string[], body: Record<string, unknown>, key: string, ms = 20000) {
   let ultimo = "";
   const ordem = models.map((_, i) => models[(i + girar) % models.length]);
   for (const model of ordem) {
@@ -169,9 +169,9 @@ async function oaiCall(p: ProvOAI, models: string[], body: Record<string, unknow
       try {
         r = await fetch(urlDe(p, key), {
           method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${tokenDe(p, key)}`, ...(p === "openrouter" ? { "x-title": "Orbita Sol" } : {}) },
-          body: JSON.stringify({ model, ...body, ...tentativa }), signal: AbortSignal.timeout(20000),
+          body: JSON.stringify({ model, ...body, ...tentativa }), signal: AbortSignal.timeout(ms),
         });
-      } catch { ultimo = `${p} ${model}: sem resposta em 20s`; break; } // modelo lento/sobrecarregado: próximo
+      } catch { ultimo = `${p} ${model}: sem resposta em ${ms / 1000}s`; break; } // modelo lento/sobrecarregado: próximo
       const j0 = await r.json().catch(() => ({}));
       const j = Array.isArray(j0) ? j0[0] : j0;
       if (r.ok) return j;
@@ -1109,7 +1109,7 @@ Se for figurinha, meme, selfie, bom dia ou algo sem relação com o trabalho, re
   for (const c of await chaves("dicas")) {
     const ms = VISAO[c.p as ProvOAI]; if (!ms) continue;
     try {
-      const j = await oaiCall(c.p as ProvOAI, ms, body, c.k);
+      const j = await oaiCall(c.p as ProvOAI, ms, body, c.k, 45000);
       const t = String(j.choices?.[0]?.message?.content || "").trim();
       if (t) return t;
     } catch { /* próxima */ }
