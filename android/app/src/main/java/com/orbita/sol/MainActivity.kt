@@ -280,14 +280,14 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
         val h = hoje
         val p = if (h?.ativa == false) "folga" else h?.periodo ?: "manha"
         val brush = when (p) {
-            "manha" -> Brush.verticalGradient(listOf(Color(0xFFFF9A4D), Sun))
-            "tarde" -> Brush.verticalGradient(listOf(Color(0xFF2F6FD6), Color(0xFF79B6F2)))
-            "noite" -> Brush.verticalGradient(listOf(Color(0xFF14153A), Color(0xFF3A3577)))
-            else -> Brush.verticalGradient(listOf(Color(0xFF4A4B63), Color(0xFF77788F)))
+            "manha" -> Brush.linearGradient(listOf(Color(0xFF3B1E54), Color(0xFFC8462A), Color(0xFFFFA45C)))
+            "tarde" -> Brush.linearGradient(listOf(Color(0xFF14284F), Color(0xFF2F68C4), Color(0xFF7DB8F0)))
+            "noite" -> Brush.linearGradient(listOf(Color(0xFF080A1E), Color(0xFF221D57), Color(0xFF5A3A8A)))
+            else -> Brush.linearGradient(listOf(Color(0xFF2E2F42), Color(0xFF55566E), Color(0xFF8A8BA3)))
         }
-        Column(Modifier.fillMaxWidth().background(brush).padding(16.dp)) {
+        Column(Modifier.fillMaxWidth().background(brush, RoundedCornerShape(bottomStart = 30.dp, bottomEnd = 30.dp)).padding(16.dp)) {
             Row(
-                Modifier.fillMaxWidth().background(Color(0x22000000), RoundedCornerShape(14.dp)).padding(start = 12.dp, end = 6.dp),
+                Modifier.fillMaxWidth().background(Color(0x26FFFFFF), RoundedCornerShape(50)).padding(start = 12.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val left = (((h?.proximaLeitura ?: 0L) - now).coerceAtLeast(0L)) / 1000
@@ -305,7 +305,7 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                     if (erro != null && h != null) Text("Sem conexão agora: $erro", color = Color.White, fontSize = 12.sp)
                 }
                 val tudoFeito = h != null && h.tarefas.isNotEmpty() && h.tarefas.none { !it.feita && it.prazoMs in 1 until (now + 86_400_000) }
-                SolMascote(if (vstate.isNotEmpty()) vstate else if (tudoFeito) "feliz" else "", Modifier.clickable { tab = 2; talk() }, 104.dp)
+                SolMascote(if (vstate.isNotEmpty()) vstate else if (tudoFeito) "feliz" else "", Modifier.clickable { tab = 2; talk() }, 122.dp)
             }
             tempo?.let { t ->
                 Row(
@@ -417,7 +417,7 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
         LaunchedEffect(chat.size) { if (chat.isNotEmpty()) list.animateScrollToItem(chat.size - 1) }
         Column(Modifier.fillMaxSize()) {
             if (vstate.isNotEmpty() || chat.isEmpty()) Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
-                SolMascote(vstate, Modifier.clickable { talk() }, 132.dp)
+                SolMascote(vstate, Modifier.clickable { talk() }, 160.dp)
             }
             LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -654,9 +654,9 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
             item {
                 var agendaOk by remember { mutableStateOf(Agenda.permitido(ctx)) }
                 OutlinedButton(onClick = {
-                    if (!granted(Manifest.permission.READ_CALENDAR)) perms.launch(arrayOf(Manifest.permission.READ_CALENDAR))
+                    if (!granted(Manifest.permission.READ_CALENDAR) || !granted(Manifest.permission.WRITE_CALENDAR)) perms.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
                     lifecycleScope.launch { delay(1500); agendaOk = Agenda.permitido(ctx); if (agendaOk) { Agenda.enviar(ctx, forcar = true); toast("Agenda enviada para a Sol") } }
-                }) { Text(if (agendaOk) "Agenda conectada ✓ (atualizar agora)" else "Permitir ler a agenda do celular") }
+                }) { Text(if (agendaOk) "Agenda conectada ✓ (atualizar agora)" else "Permitir ler e marcar na agenda do celular") }
             }
             item {
                 Text("Como funciona: instale os apps Outlook e Teams no celular com a conta da empresa e deixe as notificações deles ligadas. Eu leio o que aparece nas notificações (remetente, assunto e o começo da mensagem). Para a agenda, no app Outlook vá em Configurações › sua conta › Sincronizar calendários, e permita acima. Se a empresa esconder o conteúdo das notificações, eu só vejo \"Nova mensagem\" e aviso você.",

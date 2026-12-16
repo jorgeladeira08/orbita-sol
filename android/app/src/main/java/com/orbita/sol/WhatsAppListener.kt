@@ -34,7 +34,7 @@ class WhatsAppListener : NotificationListenerService() {
 
         /** Guarda o botão "Responder" de uma notificação (WhatsApp e Teams). */
         fun registrar(sbn: StatusBarNotification) {
-            if (sbn.packageName !in PKGS || PKGS[sbn.packageName] == "outlook") return
+            if (sbn.packageName !in PKGS) return // WhatsApp, Teams e Outlook (quando o Outlook oferece "Responder" na notificação)
             val n = sbn.notification
             val acao = n.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true } ?: return
             val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
@@ -69,7 +69,7 @@ class WhatsAppListener : NotificationListenerService() {
                 android.app.RemoteInput.addResultsToIntent(acao.remoteInputs, intent, dados)
                 acao.actionIntent.send(c, 0, intent)
                 Resultado(true, para = nome)
-            }.getOrElse { Resultado(false, "o WhatsApp não aceitou a resposta (${it.message}); a notificação pode ter sido fechada", conversas = nomes) }
+            }.getOrElse { Resultado(false, "o aplicativo não aceitou a resposta (${it.message}); a notificação pode ter sido fechada", conversas = nomes) }
         }
 
         fun ativo(c: Context): Boolean =

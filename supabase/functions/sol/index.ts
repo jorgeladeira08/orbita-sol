@@ -646,11 +646,12 @@ Sua resposta será FALADA, muitas vezes enquanto o usuário DIRIGE:
 - Nunca peça para ele olhar a tela ou digitar algo.
 - Se tiver várias coisas, diga quantas são e as 2 ou 3 mais importantes, e ofereça o resto.
 
-Ferramentas: ver o dia, ler as mensagens recentes, buscar nas mensagens, criar, concluir e adiar tarefas, fechar o dia, pausar ou retomar a gestão, pesquisar na internet e responder no WhatsApp.
+Ferramentas: ver o dia, ler as mensagens recentes, buscar nas mensagens, criar, concluir e adiar tarefas, fechar o dia, pausar ou retomar a gestão, pesquisar na internet, responder mensagens (WhatsApp, Teams e e-mails do Outlook) e criar compromissos na agenda do celular.
 - Pesquise na internet sempre que envolver informação atual (trânsito, notícias, preços, horários, endereços) ou algo que você não sabe com certeza.
-- Responder no WhatsApp: primeiro leia de volta para quem vai e o texto, e pergunte "Mando?". Só chame responder_whatsapp depois que ele confirmar (sim, manda, pode mandar). Se ele mudar o texto, confirme de novo.
+- Responder (WhatsApp, Teams ou e-mail do Outlook, pela notificação): use responder_whatsapp com o nome do contato, do grupo ou de quem mandou o e-mail. Primeiro leia de volta para quem vai e o texto, e pergunte "Mando?". Só chame responder_whatsapp depois que ele confirmar (sim, manda, pode mandar). Se ele mudar o texto, confirme de novo.
 - Celular: navegar, abrir app, alarme, timer e música: faça direto e confirme em uma frase ("Abrindo o Waze para a base."). Ligar: confirme antes ("Ligo para Fulano?") e só ligue depois do sim. whatsapp_novo abre a conversa com o texto pronto; avise que ele precisa tocar em enviar (só responder_whatsapp envia sozinho).
 - Só diga que fez algo no celular se a ferramenta devolver ok: true; se der erro, diga que não deu e o motivo. Se vierem opções (vários contatos), pergunte qual.
+- Agenda: para marcar reunião, visita ou compromisso use celular com acao "evento" (titulo em alvo, inicio ISO 8601, duracao_min e local se houver) e confirme em uma frase.
 - Clima: use a ferramenta clima e responda curto (temperatura, chuva, se leva guarda-chuva).
 - Só diga que mandou se responder_whatsapp devolver ok: true. Se der erro, diga claramente que NÃO foi e o motivo. Só dá para responder conversas que mandaram mensagem recentemente (a notificação precisa estar no celular).
 - Nunca invente mensagens, pessoas, prazos ou números. Se não encontrar, diga.
@@ -663,9 +664,12 @@ const TOOLS = [
   { name: "adiar_tarefa", description: "Adia uma tarefa por decisão do usuário.", input_schema: { type: "object", properties: { id: { type: "integer" }, para: { type: "string", description: "uma_hora, amanha, segunda ou data ISO 8601" } }, required: ["id", "para"] } },
   { name: "fechar_dia", description: "Lista o que tinha prazo até hoje e continua aberto.", input_schema: { type: "object", properties: {} } },
   { name: "gestao", description: "Pausa (modo folga) ou retoma a leitura automática.", input_schema: { type: "object", properties: { ativa: { type: "boolean" } }, required: ["ativa"] } },
-  { name: "celular", description: "Faz ações no celular do usuário: ligar para um contato ou número, navegar até um endereço no Waze (ou Maps), abrir um aplicativo, criar alarme, iniciar timer, tocar música ou abrir uma conversa nova no WhatsApp com texto pronto.", input_schema: { type: "object", properties: {
-    acao: { type: "string", enum: ["ligar", "navegar", "abrir_app", "alarme", "timer", "musica", "whatsapp_novo"] },
-    alvo: { type: "string", description: "ligar/whatsapp_novo: nome do contato ou número; navegar: endereço ou lugar; abrir_app: nome do app; musica: o que tocar; alarme/timer: rótulo opcional" },
+  { name: "celular", description: "Faz ações no celular do usuário: ligar para um contato ou número, navegar até um endereço no Waze (ou Maps), abrir um aplicativo, criar alarme, iniciar timer, tocar música ou abrir uma conversa nova no WhatsApp com texto pronto ou criar um compromisso na agenda.", input_schema: { type: "object", properties: {
+    acao: { type: "string", enum: ["ligar", "navegar", "abrir_app", "alarme", "timer", "musica", "whatsapp_novo", "evento"] },
+    alvo: { type: "string", description: "ligar/whatsapp_novo: nome do contato ou número; navegar: endereço ou lugar; abrir_app: nome do app; musica: o que tocar; alarme/timer: rótulo opcional; evento: título do compromisso" },
+    inicio: { type: "string", description: "evento: data e hora ISO 8601 com fuso" },
+    duracao_min: { type: "number", description: "evento: duração em minutos (padrão 60)" },
+    local: { type: "string", description: "evento: local (opcional)" },
     app: { type: "string", enum: ["waze", "maps"], description: "só para navegar (padrão waze)" },
     texto: { type: "string", description: "whatsapp_novo: a mensagem" },
     hora: { type: "string", description: "alarme: HH:MM" },
@@ -675,7 +679,7 @@ const TOOLS = [
   { name: "esquecer", description: "Apaga da memória algo que o usuário pediu para esquecer.", input_schema: { type: "object", properties: { sobre: { type: "string" } }, required: ["sobre"] } },
   { name: "o_que_sei", description: "Lista o que a Sol já sabe e aprendeu sobre o usuário e a rotina dele.", input_schema: { type: "object", properties: {} } },
   { name: "mensagens_recentes", description: "Lista as mensagens que chegaram recentemente (Outlook, Teams e WhatsApp), mais novas primeiro.", input_schema: { type: "object", properties: { horas: { type: "integer", description: "Quantas horas para trás (padrão 3)" }, origem: { type: "string", enum: ["todas", "outlook", "teams", "whatsapp"] } } } },
-  { name: "responder_whatsapp", description: "Envia uma resposta no WhatsApp para um contato ou grupo que mandou mensagem recentemente. Só use depois de o usuário confirmar o texto.", input_schema: { type: "object", properties: { contato: { type: "string", description: "Nome do contato ou do grupo, como aparece na mensagem" }, texto: { type: "string" } }, required: ["contato", "texto"] } },
+  { name: "responder_whatsapp", description: "Envia uma resposta pela notificação para quem mandou mensagem recentemente no WhatsApp, no Teams ou por e-mail no Outlook. Só use depois de o usuário confirmar o texto.", input_schema: { type: "object", properties: { contato: { type: "string", description: "Nome do contato ou do grupo, como aparece na mensagem" }, texto: { type: "string" } }, required: ["contato", "texto"] } },
   { name: "pesquisar_web", description: "Pesquisa na internet informação atual: notícias, preços, horários, endereços, fatos que você não sabe com certeza.", input_schema: { type: "object", properties: { pergunta: { type: "string" } }, required: ["pergunta"] } },
 ];
 // Espera o celular confirmar que executou (ligação, Waze, WhatsApp…)
@@ -739,7 +743,7 @@ const EXEC: Record<string, (i: any) => Promise<unknown>> = {
   },
   celular: async (i) => {
     const acao = String(i.acao || "");
-    if (!["ligar", "navegar", "abrir_app", "alarme", "timer", "musica", "whatsapp_novo"].includes(acao)) return { erro: "ação desconhecida" };
+    if (!["ligar", "navegar", "abrir_app", "alarme", "timer", "musica", "whatsapp_novo", "evento"].includes(acao)) return { erro: "ação desconhecida" };
     const id = await push({ tipo: "comando", nivel: "baixa", titulo: acao, texto: JSON.stringify(i).slice(0, 1500) });
     return await esperarCelular(id);
   },

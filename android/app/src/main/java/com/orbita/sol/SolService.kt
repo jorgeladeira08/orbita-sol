@@ -125,7 +125,7 @@ class SolService : Service(), SolVoice.Listener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            PAUSAR -> { paused = true; stopWake(); return START_STICKY }
+            PAUSAR -> { paused = true; stopWake(); Bolha.esconderJa(); return START_STICKY }
             RETOMAR -> { paused = false; startWake(); return START_STICKY }
             RECARREGAR -> { stopWake(); if (!micAllowed) goForeground(); startWake(); return START_STICKY }
             ANUNCIAR -> { intent.getStringExtra("texto")?.let { fila.addLast(it to (intent.getStringExtra("tom") ?: "normal")) }; proximoRecado(); return START_STICKY }
@@ -335,6 +335,7 @@ class SolService : Service(), SolVoice.Listener {
 
     override fun onDestroy() {
         running = false
+        Bolha.esconderJa()
         poll?.cancel()
         stopWake()
         Audio.encerrar(this)

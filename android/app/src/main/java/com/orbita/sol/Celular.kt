@@ -34,16 +34,18 @@ object Bolha {
     private var view: MascoteView? = null
     private val main = Handler(Looper.getMainLooper())
     private val esconder = Runnable { remover() }
+    private const val LIMITE = 90_000L // trava de segurança: nunca fica na tela mais que isso sem uma nova intervenção
 
     fun permitida(c: Context) = Settings.canDrawOverlays(c)
 
     fun mostrar(c: Context, estado: String = "") = main.post {
         main.removeCallbacks(esconder)
         if (!permitida(c)) return@post
+        main.postDelayed(esconder, LIMITE)
         view?.let { it.estado = estado; return@post }
         val wm = c.getSystemService(WindowManager::class.java)
-        val tam = (72 * c.resources.displayMetrics.density).toInt()
-        val lp = WindowManager.LayoutParams(tam, tam, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        val d = c.resources.displayMetrics.density
+        val lp = WindowManager.LayoutParams((84 * d).toInt(), (92 * d).toInt(), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.END; x = (12 * c.resources.displayMetrics.density).toInt(); y = (120 * c.resources.displayMetrics.density).toInt()
         }
@@ -67,6 +69,7 @@ object Bolha {
     }
 
     fun estado(e: String) = main.post { view?.estado = e }
+    fun esconderJa() = main.post { main.removeCallbacks(esconder); remover() }
 
     /** Some depois de alguns segundos (dá tempo de abrir outro app com ela visível). */
     fun esconderDepois(ms: Long = 2500) = main.post { main.removeCallbacks(esconder); main.postDelayed(esconder, ms) }
@@ -94,6 +97,7 @@ object Celular {
             "timer" -> timer(c, cmd.optDouble("minutos", 0.0), cmd.optString("alvo"))
             "musica" -> musica(c, cmd.optString("alvo"))
             "whatsapp_novo" -> whatsNovo(c, cmd.optString("alvo"), cmd.optString("texto"))
+            "evento" -> evento(c, cmd.optString("alvo"), cmd.optString("inicio"), cmd.optInt("duracao_min", 60), cmd.optString("local"))
             else -> Res(false, "não sei fazer isso ainda")
         }
     }.getOrElse { Res(false, it.message ?: "deu erro") }
@@ -188,6 +192,38 @@ object Celular {
         else Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).putExtra(android.app.SearchManager.QUERY, busca).putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
         val r = abrir(c, i)
         return if (r.ok) Res(true, if (spotify) "Spotify procurando $busca" else "tocando $busca") else r
+    }
+
+    /** Cria o compromisso direto na agenda (sem tocar na tela); sem permissão, abre a tela de novo evento preenchida. */
+    private fun evento(c: Context, titulo: String, inicio: String, dur: Int, local: String): Res {
+        val ini = runCatching { java.time.OffsetDateTime.parse(inicio).toInstant().toEpochMilli() }
+            .recoverCatching { java.time.LocalDateTime.parse(inicio).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }
+            .getOrNull() ?: return Res(false, "não entendi o horário")
+        val fim = ini + dur.coerceIn(5, 24 * 60) * 60_000L
+        val t = titulo.ifBlank { "Compromisso" }
+        if (tem(c, Manifest.permission.WRITE_CALENDAR)) {
+            val cal = c.contentResolver.query(android.provider.CalendarContract.Calendars.CONTENT_URI,
+                arrayOf(android.provider.CalendarContract.Calendars._ID, android.provider.CalendarContract.Calendars.IS_PRIMARY),
+                "${android.provider.CalendarContract.Calendars.VISIBLE}=1 AND ${android.provider.CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL}>=${android.provider.CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR}",
+                null, "${android.provider.CalendarContract.Calendars.IS_PRIMARY} DESC")?.use { if (it.moveToFirst()) it.getLong(0) else null }
+            if (cal != null) {
+                val v = android.content.ContentValues().apply {
+                    put(android.provider.CalendarContract.Events.CALENDAR_ID, cal)
+                    put(android.provider.CalendarContract.Events.TITLE, t)
+                    put(android.provider.CalendarContract.Events.DTSTART, ini)
+                    put(android.provider.CalendarContract.Events.DTEND, fim)
+                    put(android.provider.CalendarContract.Events.EVENT_TIMEZONE, java.util.TimeZone.getDefault().id)
+                    if (local.isNotBlank()) put(android.provider.CalendarContract.Events.EVENT_LOCATION, local)
+                }
+                c.contentResolver.insert(android.provider.CalendarContract.Events.CONTENT_URI, v) ?: return Res(false, "a agenda não aceitou")
+                return Res(true, "$t marcado na agenda")
+            }
+        }
+        return abrir(c, Intent(Intent.ACTION_INSERT, android.provider.CalendarContract.Events.CONTENT_URI)
+            .putExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, ini).putExtra(android.provider.CalendarContract.EXTRA_EVENT_END_TIME, fim)
+            .putExtra(android.provider.CalendarContract.Events.TITLE, t).putExtra(android.provider.CalendarContract.Events.EVENT_LOCATION, local)).let {
+            if (it.ok) Res(true, "abri a agenda com o compromisso preenchido; falta tocar em salvar") else it
+        }
     }
 
     private fun whatsNovo(c: Context, alvo: String, texto: String): Res {
