@@ -90,34 +90,58 @@ async function waitNotices(desde: number, esperar: number) {
 type Tool = { name: string; description: string; input_schema: Record<string, unknown> };
 type Call = { id: string; name: string; input: any };
 type Turn = { role: "user" | "assistant" | "tool"; text?: string; calls?: Call[]; id?: string; raw?: unknown };
-type Prov = "groq" | "gemini" | "claude";
-const MODELOS: Record<"groq" | "gemini", Record<string, string[]>> = {
+type Prov = "groq" | "gemini" | "cloudflare" | "openrouter" | "claude";
+type ProvOAI = Exclude<Prov, "claude">;
+type Tarefa = "triagem" | "conversa" | "dicas";
+const MODELOS: Record<ProvOAI, Record<string, string[]>> = {
   groq: {
     triagem: ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile"],
     conversa: ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b"],
     dicas: ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"],
     busca: ["groq/compound-mini", "groq/compound"],
   },
-  gemini: { // os "lite" respondem em segundos; os nomes "latest" ficam de reserva quando o Google trocar versões
-    triagem: ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
-    conversa: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"],
-    dicas: ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+  gemini: { // Gemma 4 tem cota diária 3x maior: fica com o trabalho pesado (triagem e dicas); os "lite" com a conversa
+    triagem: ["gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+    conversa: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemma-4-31b-it", "gemini-flash-latest"],
+    dicas: ["gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"],
     busca: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"],
   },
+  cloudflare: {
+    triagem: ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/openai/gpt-oss-20b"],
+    conversa: ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-4-scout-17b-16e-instruct"],
+    dicas: ["@cf/openai/gpt-oss-20b", "@cf/openai/gpt-oss-120b"],
+  },
+  openrouter: {
+    triagem: ["openai/gpt-oss-120b:free", "openai/gpt-oss-20b:free", "meta-llama/llama-3.3-70b-instruct:free", "openrouter/free"],
+    conversa: ["openai/gpt-oss-120b:free", "meta-llama/llama-3.3-70b-instruct:free", "openrouter/free"],
+    dicas: ["openai/gpt-oss-20b:free", "openai/gpt-oss-120b:free", "openrouter/free"],
+  },
 };
-const URLS = { groq: "https://api.groq.com/openai/v1/chat/completions", gemini: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" };
+// Cloudflare guarda "cf:<id da conta>:<token>", porque a URL depende da conta
+function urlDe(p: ProvOAI, key: string) {
+  if (p === "cloudflare") return `https://api.cloudflare.com/client/v4/accounts/${key.split(":")[1]}/ai/v1/chat/completions`;
+  return { groq: "https://api.groq.com/openai/v1/chat/completions", gemini: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", openrouter: "https://openrouter.ai/api/v1/chat/completions" }[p];
+}
+const tokenDe = (p: ProvOAI, key: string) => (p === "cloudflare" ? key.split(":").slice(2).join(":") : key);
 const CLAUDE = { triagem: "claude-haiku-5-5", conversa: "claude-sonnet-5-5", dicas: "claude-haiku-5-5" };
-const provedor = (k: string): Prov | "" => (k.startsWith("gsk_") ? "groq" : (k.startsWith("AIza") || k.startsWith("AQ.")) ? "gemini" : k.startsWith("sk-ant-") ? "claude" : "");
-const ORDEM: Record<Prov, number> = { groq: 0, gemini: 1, claude: 2 };
-async function chaves(): Promise<{ k: string; p: Prov }[]> {
+const provedor = (k: string): Prov | "" => (k.startsWith("gsk_") ? "groq" : (k.startsWith("AIza") || k.startsWith("AQ.")) ? "gemini"
+  : /^cf:[0-9a-f]{32}:.{20,}$/i.test(k) ? "cloudflare" : k.startsWith("sk-or-") ? "openrouter" : k.startsWith("sk-ant-") ? "claude" : "");
+// Ordem por tipo de trabalho: a conversa vai para o mais rápido; a triagem (volume alto) para quem tem mais cota
+const ORDENS: Record<Tarefa, Prov[]> = {
+  conversa: ["gemini", "groq", "cloudflare", "openrouter", "claude"],
+  triagem: ["cloudflare", "gemini", "groq", "openrouter", "claude"],
+  dicas: ["cloudflare", "gemini", "groq", "openrouter", "claude"],
+};
+async function chaves(tarefa: Tarefa = "conversa"): Promise<{ k: string; p: Prov }[]> {
   const raw = String((await getS<string>("cfg_claude", "")) || "");
-  return [...new Set(raw.split(/[\s,;]+/).filter(Boolean))].map((k) => ({ k, p: provedor(k) as Prov })).filter((x) => x.p).sort((a, b) => ORDEM[a.p] - ORDEM[b.p]);
+  const o = ORDENS[tarefa];
+  return [...new Set(raw.split(/[\s,;]+/).filter(Boolean))].map((k) => ({ k, p: provedor(k) as Prov })).filter((x) => x.p).sort((a, b) => o.indexOf(a.p) - o.indexOf(b.p));
 }
 const iaKey = async () => (await chaves()).map((x) => x.k).join(" ");
 const provedores = async () => [...new Set((await chaves()).map((x) => x.p))].join("+");
 function validKeys(raw: string) {
   const ks = raw.split(/[\s,;]+/).filter(Boolean);
-  if (!ks.length || ks.some((k) => !provedor(k))) fail(400, "Cole a chave da Groq (gsk_…) e/ou do Gemini (AIza… ou AQ.…). Pode colar as duas, separadas por espaço.");
+  if (!ks.length || ks.some((k) => !provedor(k))) fail(400, "Cole as chaves separadas por espaço: Gemini (AIza… ou AQ.…), Groq (gsk_…), OpenRouter (sk-or-…) ou Cloudflare (cf:<id da conta>:<token>).");
 }
 class Limite extends Error {}
 let girar = 0; // espalha os lotes entre modelos (cada modelo tem seu próprio limite por minuto)
@@ -134,17 +158,17 @@ function esquema(x: any): any {
   return o;
 }
 
-async function oaiCall(p: "groq" | "gemini", models: string[], body: Record<string, unknown>, key: string) {
+async function oaiCall(p: ProvOAI, models: string[], body: Record<string, unknown>, key: string) {
   let ultimo = "";
   const ordem = models.map((_, i) => models[(i + girar) % models.length]);
   for (const model of ordem) {
-    const extra: Record<string, unknown> = p === "groq" && model.startsWith("openai/gpt-oss") ? { reasoning_effort: "low" } : p === "gemini" ? { reasoning_effort: "low" } : {};
+    const extra: Record<string, unknown> = model.includes("gpt-oss") || (p === "gemini" && model.startsWith("gemini")) ? { reasoning_effort: "low" } : {};
     for (const tentativa of [extra, {}]) {
       if (tentativa !== extra && !Object.keys(extra).length) break;
       let r: Response;
       try {
-        r = await fetch(URLS[p], {
-          method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+        r = await fetch(urlDe(p, key), {
+          method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${tokenDe(p, key)}`, ...(p === "openrouter" ? { "x-title": "Orbita Sol" } : {}) },
           body: JSON.stringify({ model, ...body, ...tentativa }), signal: AbortSignal.timeout(20000),
         });
       } catch { ultimo = `${p} ${model}: sem resposta em 20s`; break; } // modelo lento/sobrecarregado: próximo
@@ -171,7 +195,7 @@ function paraOpenAI(system: string, turns: Turn[]) {
   return messages;
 }
 
-async function llmCom(c: { k: string; p: Prov }, tarefa: "triagem" | "conversa" | "dicas", system: string, turns: Turn[], tools: Tool[], forcar?: string, max = 1500) {
+async function llmCom(c: { k: string; p: Prov }, tarefa: Tarefa, system: string, turns: Turn[], tools: Tool[], forcar?: string, max = 1500) {
   if (c.p !== "claude") {
     const body: Record<string, unknown> = { messages: paraOpenAI(system, turns), max_tokens: max, temperature: tarefa === "conversa" ? 0.6 : 0.2 };
     if (tools.length) {
@@ -179,6 +203,7 @@ async function llmCom(c: { k: string; p: Prov }, tarefa: "triagem" | "conversa" 
       body.tool_choice = forcar ? (c.p === "gemini" ? "required" : { type: "function", function: { name: forcar } }) : "auto";
     }
     const j = await oaiCall(c.p, MODELOS[c.p][tarefa], body, c.k);
+    if (!j.choices?.length) throw new Limite(`${c.p}: resposta vazia`);
     const msg = j.choices?.[0]?.message || {};
     const calls: Call[] = (msg.tool_calls || []).map((x: any, i: number) => {
       let input: any = {}; try { input = typeof x.function?.arguments === "string" ? JSON.parse(x.function.arguments || "{}") : (x.function?.arguments || {}); } catch { /* inválido */ }
@@ -215,8 +240,8 @@ async function llmCom(c: { k: string; p: Prov }, tarefa: "triagem" | "conversa" 
   };
 }
 
-async function llm(tarefa: "triagem" | "conversa" | "dicas", system: string, turns: Turn[], tools: Tool[], forcar?: string, max = 1500): Promise<{ text: string; calls: Call[]; raw: unknown }> {
-  const cs = await chaves();
+async function llm(tarefa: Tarefa, system: string, turns: Turn[], tools: Tool[], forcar?: string, max = 1500): Promise<{ text: string; calls: Call[]; raw: unknown }> {
+  const cs = await chaves(tarefa);
   if (!cs.length) fail(400, "Falta a chave da IA (painel › Conexões).");
   const erros: string[] = [];
   for (const c of cs) {
@@ -246,7 +271,7 @@ async function pesquisarWeb(pergunta: string) {
           const t = (j.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || "").join("").trim();
           if (r.ok && t) return { resposta: t };
         }
-      } else {
+      } else if (c.p === "claude") {
         const r = await fetch("https://api.anthropic.com/v1/messages", {
           method: "POST", headers: { "content-type": "application/json", "x-api-key": c.k, "anthropic-version": "2023-06-01" },
           body: JSON.stringify({ model: CLAUDE.dicas, max_tokens: 800, messages: [{ role: "user", content: pedido }], tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 3 }] }),
@@ -1048,7 +1073,7 @@ on("POST", "/api/app/falar", "app", async ({ body }) => {
 on("POST", "/api/app/whatsapp", "app", async ({ body }) => {
   let n = 0;
   for (const m of (body.mensagens || []).slice(0, 50)) {
-    const texto = String(m.texto || "").trim(); if (!texto) continue;
+    const texto = String(m.texto || "").trim(); if (!texto || LIXO.test(texto) || LIXO.test(String(m.de || ""))) continue;
     const origem = ["outlook", "teams", "whatsapp"].includes(m.origem) ? m.origem : "whatsapp";
     const prefixo = { whatsapp: "wa:", outlook: "cel-mail:", teams: "cel-teams:" }[origem as "whatsapp"];
     const assunto = m.assunto ? String(m.assunto).slice(0, 200) : m.conversa ? (origem === "whatsapp" ? `Grupo ${String(m.conversa).slice(0, 100)}` : String(m.conversa).slice(0, 120))
@@ -1060,6 +1085,8 @@ on("POST", "/api/app/whatsapp", "app", async ({ body }) => {
   }
   return { ok: true, novas: n };
 });
+// Avisos do próprio aplicativo (não são mensagens de gente): nunca viram tarefa nem alerta
+const LIXO = /^(procurando novas mensagens|verificando (novas )?mensagens|conectando|reconectando|aguardando (rede|conex)|backup|sincroniz|atualizando|baixando|enviando (mensagem|arquivo)|\d+ (novas )?mensagens? (de|em) \d+ conversas?|chamada (perdida|de voz|de vídeo)|tocando|em chamada|reunião em andamento|whatsapp web (está )?ativo)/i;
 // Localização aproximada do celular (para a previsão do tempo)
 on("POST", "/api/app/local", "app", async ({ body }) => {
   const lat = Number(body.lat), lon = Number(body.lon);
