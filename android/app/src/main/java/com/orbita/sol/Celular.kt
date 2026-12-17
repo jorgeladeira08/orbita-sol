@@ -97,6 +97,7 @@ object Celular {
             "timer" -> timer(c, cmd.optDouble("minutos", 0.0), cmd.optString("alvo"))
             "musica" -> musica(c, cmd.optString("alvo"))
             "whatsapp_novo" -> whatsNovo(c, cmd.optString("alvo"), cmd.optString("texto"))
+            "email" -> email(c, cmd.optString("alvo"), cmd.optString("assunto"), cmd.optString("texto"))
             "evento" -> evento(c, cmd.optString("alvo"), cmd.optString("inicio"), cmd.optInt("duracao_min", 60), cmd.optString("local"))
             else -> Res(false, "não sei fazer isso ainda")
         }
@@ -224,6 +225,39 @@ object Celular {
             .putExtra(android.provider.CalendarContract.Events.TITLE, t).putExtra(android.provider.CalendarContract.Events.EVENT_LOCATION, local)).let {
             if (it.ok) Res(true, "abri a agenda com o compromisso preenchido; falta tocar em salvar") else it
         }
+    }
+
+    /** E-mail novo pronto no Outlook (para, assunto e texto preenchidos); falta só ele tocar em enviar. */
+    private fun email(c: Context, alvo: String, assunto: String, texto: String): Res {
+        var para = alvo.trim().takeIf { it.contains("@") }
+        var opcoes = emptyList<String>()
+        if (para == null && alvo.isNotBlank() && tem(c, Manifest.permission.READ_CONTACTS)) {
+            val chaves = norm(alvo).split(" ").filter { it.length >= 2 }
+            val achados = linkedMapOf<String, String>()
+            c.contentResolver.query(ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Email.DISPLAY_NAME_PRIMARY, ContactsContract.CommonDataKinds.Email.ADDRESS), null, null, null)?.use { cur ->
+                while (cur.moveToNext()) {
+                    val dn = cur.getString(0) ?: continue; val ad = cur.getString(1) ?: continue
+                    val n = norm(dn).split(" ") + norm(ad.substringBefore("@")).split(" ")
+                    if (chaves.all { k -> n.any { it.startsWith(k) } }) achados.putIfAbsent(ad.lowercase(), dn)
+                }
+            }
+            val corp = achados.keys.filter { it.endsWith("@enel.com") }
+            when {
+                corp.size == 1 -> para = corp.first()
+                achados.size == 1 -> para = achados.keys.first()
+                achados.size > 1 -> opcoes = achados.map { "${it.value} <${it.key}>" }.take(6)
+            }
+        }
+        if (opcoes.isNotEmpty()) return Res(false, "achei mais de um contato com esse nome", opcoes)
+        val i = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+            if (para != null) putExtra(Intent.EXTRA_EMAIL, arrayOf(para))
+            putExtra(Intent.EXTRA_SUBJECT, assunto); putExtra(Intent.EXTRA_TEXT, texto)
+            if (instalado(c, "com.microsoft.office.outlook")) setPackage("com.microsoft.office.outlook")
+        }
+        val r = abrir(c, i)
+        return if (!r.ok) r else Res(true, if (para != null) "e-mail para $para pronto no Outlook; falta tocar em enviar"
+            else "e-mail pronto no Outlook, mas não achei o endereço de $alvo nos contatos: falta escolher o destinatário e tocar em enviar")
     }
 
     private fun whatsNovo(c: Context, alvo: String, texto: String): Res {

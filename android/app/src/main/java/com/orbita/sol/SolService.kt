@@ -85,13 +85,30 @@ class SolService : Service(), SolVoice.Listener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var voice: SolVoice
     private var poll: Job? = null
+    private var relogio: Job? = null
+
+    /** A cada 30 s olha a agenda: reunião em 10 minutos é falada na hora, mesmo com a tela bloqueada. */
+    private suspend fun vigiarAgenda() {
+        while (scope.isActive) {
+            if (!paused) {
+                val avisos = withContext(Dispatchers.IO) { Reunioes.proximas(this@SolService) }
+                for (a in avisos) {
+                    Reunioes.marcar(this, a.chave)
+                    fila.addFirst(Recado(a.frase, "normal", true))
+                }
+                if (avisos.isNotEmpty()) proximoRecado()
+            }
+            delay(30_000)
+        }
+    }
     private var speech: SpeechService? = null
     private var recognizer: Recognizer? = null
     private var micAllowed = false
     private var busy = false
     private var paused = false
     private var status = "Conectada ao seu servidor"
-    private val fila = ArrayDeque<Pair<String, String>>() // recados esperando para serem falados
+    private data class Recado(val texto: String, val tom: String, val prioridade: Boolean)
+    private val fila = ArrayDeque<Recado>() // recados esperando para serem falados
     private var verificar = false
     @Volatile private var silencioAte = 0L // depois que ela fala, não aceita chamado por alguns segundos
 
@@ -100,10 +117,14 @@ class SolService : Service(), SolVoice.Listener {
     private var ultimaFala = 0L
     private fun proximoRecado() {
         if (busy || paused || fila.isEmpty()) return
-        if (!Prefs.falarRecados(this) || !Audio.foneConectado(this)) { fila.clear(); return }
+        if (!Prefs.falarRecados(this) || !Audio.podeFalar(this)) { // silencioso, em ligação ou fala desligada: vira aviso discreto
+            fila.forEach { Notifier.show(this, mapOf("nivel" to "media", "titulo" to "Sol", "texto" to it.texto)) }
+            fila.clear(); return
+        }
         val agora = System.currentTimeMillis()
-        if (agora - ultimaFala < 45_000) { main.postDelayed({ proximoRecado() }, 45_000 - (agora - ultimaFala)); return } // respiro entre falas
-        val (texto, tom) = fila.removeFirst()
+        val prox = fila.first()
+        if (!prox.prioridade && agora - ultimaFala < 45_000) { main.postDelayed({ proximoRecado() }, 45_000 - (agora - ultimaFala)); return } // respiro entre falas
+        val (texto, tom) = fila.removeFirst().let { it.texto to it.tom }
         val chave = texto.lowercase().take(80)
         faladosRecentes.entries.removeAll { agora - it.value > 20 * 60_000 }
         if (faladosRecentes.containsKey(chave)) { proximoRecado(); return } // não repete a mesma coisa
@@ -128,11 +149,12 @@ class SolService : Service(), SolVoice.Listener {
             PAUSAR -> { paused = true; stopWake(); Bolha.esconderJa(); return START_STICKY }
             RETOMAR -> { paused = false; startWake(); return START_STICKY }
             RECARREGAR -> { stopWake(); if (!micAllowed) goForeground(); startWake(); return START_STICKY }
-            ANUNCIAR -> { intent.getStringExtra("texto")?.let { fila.addLast(it to (intent.getStringExtra("tom") ?: "normal")) }; proximoRecado(); return START_STICKY }
+            ANUNCIAR -> { intent.getStringExtra("texto")?.let { fila.addLast(Recado(it, intent.getStringExtra("tom") ?: "normal", false)) }; proximoRecado(); return START_STICKY }
         }
         if (!goForeground()) { stopSelf(); return START_NOT_STICKY }
         running = true
         if (poll?.isActive != true) poll = scope.launch { pollNotices() }
+        if (relogio?.isActive != true) relogio = scope.launch { vigiarAgenda() }
         startWake()
         return START_STICKY
     }
@@ -195,15 +217,21 @@ class SolService : Service(), SolVoice.Listener {
                 val avisos = r.optJSONArray("avisos")
                 if (avisos != null) for (i in 0 until avisos.length()) {
                     val a = avisos.getJSONObject(i)
-                    // fala sozinha só o que vale a interrupção: alerta alto, sugestão e o bom dia
-                    val falado = Prefs.falarRecados(this) && Audio.foneConectado(this) &&
-                        (a.optString("nivel") == "alta" || a.optString("tipo") in setOf("sugestao", "bomdia"))
-                    if (falado) {
-                        val fala = a.optString("fala").ifBlank { "${a.optString("titulo")}. ${a.optString("texto")}" }
-                        fila.addLast(fala to a.optString("tom").ifBlank { if (a.optString("nivel") == "alta") "urgente" else "normal" })
+                    // Secretária, não sirene: fala o que importa; tela vermelha só para o extremo; o resto fica quieto no app.
+                    val nivel = a.optString("nivel"); val tipo = a.optString("tipo")
+                    val fala = a.optString("fala").ifBlank { "${a.optString("titulo")}. ${a.optString("texto")}" }
+                    if (nivel == "extremo") {
                         Notifier.show(this, mapOf("notif" to (1000 + a.optLong("id") % 100000).toString(), "id" to a.optLong("tarefa").toString(),
-                            "nivel" to "media", "titulo" to a.optString("titulo"), "texto" to a.optString("texto")))
-                        main.post { proximoRecado() }
+                            "nivel" to "extremo", "titulo" to a.optString("titulo"), "texto" to a.optString("texto")))
+                        fila.addFirst(Recado(fala, "urgente", true)); main.post { proximoRecado() }
+                        continue
+                    }
+                    if (nivel == "alta" && tipo in setOf("alerta", "aviso")) {
+                        fila.addLast(Recado(fala, "urgente", true)); main.post { proximoRecado() }
+                        continue
+                    }
+                    if (tipo in setOf("sugestao", "bomdia")) {
+                        if (Audio.foneConectado(this)) { fila.addLast(Recado(fala, "normal", false)); main.post { proximoRecado() } }
                         continue
                     }
                     if (a.optString("tipo") == "comando") { // pedido de voz: ligar, Waze, abrir app, alarme…
@@ -224,11 +252,7 @@ class SolService : Service(), SolVoice.Listener {
                         if (!r.ok) Notifier.show(this, mapOf("nivel" to "media", "titulo" to "Não mandei para ${a.optString("titulo")}", "texto" to r.motivo))
                         continue
                     }
-                    Notifier.show(this, mapOf(
-                        "notif" to (1000 + a.optLong("id") % 100000).toString(),
-                        "id" to a.optLong("tarefa").toString(),
-                        "nivel" to a.optString("nivel"), "titulo" to a.optString("titulo"), "texto" to a.optString("texto"),
-                    ))
+                    // média/baixa: sem notificação (já recebe muitas de outros apps); aparece na tela da Sol
                 }
                 Prefs.setLastAviso(this, r.optLong("ultimo", last))
                 if (falhas > 0 && !busy) update(if (micAllowed && Prefs.wakeOn(this)) "Diga \"${Prefs.wakePhrase(this)}\" para me chamar" else "Conectada ao seu servidor")
@@ -337,7 +361,7 @@ class SolService : Service(), SolVoice.Listener {
     override fun onDestroy() {
         running = false
         Bolha.esconderJa()
-        poll?.cancel()
+        poll?.cancel(); relogio?.cancel()
         stopWake()
         Audio.encerrar(this)
         voice.release()

@@ -39,6 +39,13 @@ object Prefs {
     fun setVoz(c: Context, v: String) = sp(c).edit().putString("voz", v).apply()
     val VOZES = listOf("Leda" to "Jovem e leve", "Aoede" to "Descontraída", "Zephyr" to "Brilhante", "Laomedeia" to "Animada",
         "Despina" to "Suave", "Kore" to "Firme", "Achernar" to "Doce", "Sulafat" to "Calorosa")
+    /** Voz rápida = voz do próprio celular (responde na hora). Desligada = voz natural do Gemini (mais bonita, demora alguns segundos). */
+    fun nome(c: Context) = sp(c).getString("nome", "") ?: ""
+    fun setNome(c: Context, n: String) { if (n.isNotBlank()) sp(c).edit().putString("nome", n).apply() }
+    fun avisoReuniao(c: Context) = sp(c).getBoolean("avisoReuniao", true)
+    fun setAvisoReuniao(c: Context, on: Boolean) = sp(c).edit().putBoolean("avisoReuniao", on).apply()
+    fun vozRapida(c: Context) = sp(c).getBoolean("vozRapida", true)
+    fun setVozRapida(c: Context, on: Boolean) = sp(c).edit().putBoolean("vozRapida", on).apply()
     fun lerImagens(c: Context) = sp(c).getBoolean("lerImagens", true)
     fun setLerImagens(c: Context, on: Boolean) = sp(c).edit().putBoolean("lerImagens", on).apply()
     fun lerMicrosoft(c: Context) = sp(c).getBoolean("lerMicrosoft", true)
@@ -105,7 +112,8 @@ class Api(private val ctx: Context) {
 data class Msg(val quem: String, val texto: String, val hora: String)
 data class Evento(val inicio: String, val titulo: String, val tipo: String, val detalhe: String, val ms: Long)
 data class Tarefa(val id: Long, val titulo: String, val origem: String, val de: String, val prazo: String, val prazoMs: Long,
-                  val importancia: String, val motivo: String, val feita: Boolean, val adiada: Boolean, val avaliacao: Int = 0)
+                  val importancia: String, val motivo: String, val feita: Boolean, val adiada: Boolean, val avaliacao: Int = 0,
+                  val status: String = "aberta", val extremo: Boolean = false, val quandoMs: Long = 0)
 data class Tema(val id: Long, val tema: String, val fontes: String, val status: String, val podeCriar: Boolean)
 data class Aviso(val titulo: String, val origem: String, val de: String, val importancia: String, val motivo: String)
 
@@ -115,12 +123,16 @@ data class Hoje(
     val contagem: Map<String, Int>, val agenda: List<Evento>, val tarefas: List<Tarefa>,
     val temas: List<Tema>, val avisos: List<Aviso>,
     val aprendizado: List<String> = emptyList(), val rotina: String = "",
+    val historico: List<Tarefa> = emptyList(), val nome: String = "",
 ) {
     companion object {
         private fun <T> arr(o: JSONObject, k: String, f: (JSONObject) -> T): List<T> {
             val a = o.optJSONArray(k) ?: return emptyList()
             return (0 until a.length()).map { f(a.getJSONObject(it)) }
         }
+        private fun tarefa(it: JSONObject) = Tarefa(it.optLong("id"), it.optString("titulo"), it.optString("origem"), it.optString("de"), it.optString("prazo"),
+            it.optLong("prazoMs"), it.optString("importancia"), it.optString("motivo"), it.optBoolean("feita"), it.optBoolean("adiada"), it.optInt("avaliacao"),
+            it.optString("status", "aberta"), it.optBoolean("extremo"), it.optLong("quandoMs"))
         fun parse(o: JSONObject): Hoje {
             val s = o.getJSONObject("saudacao"); val g = o.getJSONObject("gestao")
             val c = o.optJSONObject("contagem") ?: JSONObject()
@@ -129,10 +141,8 @@ data class Hoje(
                 ativa = g.optBoolean("ativa", true), proximaLeitura = g.optLong("proximaLeitura", 0),
                 contagem = c.keys().asSequence().associateWith { c.optInt(it) },
                 agenda = arr(o, "agenda") { Evento(it.optString("inicio"), it.optString("titulo"), it.optString("tipo"), it.optString("detalhe"), it.optLong("inicioMs")) },
-                tarefas = arr(o, "tarefas") {
-                    Tarefa(it.optLong("id"), it.optString("titulo"), it.optString("origem"), it.optString("de"), it.optString("prazo"),
-                        it.optLong("prazoMs"), it.optString("importancia"), it.optString("motivo"), it.optBoolean("feita"), it.optBoolean("adiada"), it.optInt("avaliacao"))
-                },
+                tarefas = arr(o, "tarefas", ::tarefa),
+                historico = arr(o, "historico", ::tarefa), nome = o.optString("nome"),
                 temas = arr(o, "temas") { Tema(it.optLong("id"), it.optString("tema"), it.optString("fontes"), it.optString("status"), it.optBoolean("podeCriar")) },
                 avisos = arr(o, "avisos") { Aviso(it.optString("titulo"), it.optString("origem"), it.optString("de"), it.optString("importancia"), it.optString("motivo")) },
                 aprendizado = o.optJSONArray("aprendizado")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(),

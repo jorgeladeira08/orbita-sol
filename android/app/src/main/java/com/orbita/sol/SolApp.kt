@@ -53,7 +53,7 @@ object Notifier {
         val id = d["notif"]?.toIntOrNull() ?: d["id"]?.toIntOrNull() ?: (System.currentTimeMillis() % 100000).toInt()
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
-        val n = if (d["nivel"] == "alta") {
+        val n = if (d["nivel"] == "extremo") {
             val alert = Intent(ctx, AlertActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 putExtra("id", d["id"]?.toLongOrNull() ?: 0L)

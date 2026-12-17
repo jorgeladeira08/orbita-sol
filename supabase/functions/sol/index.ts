@@ -496,6 +496,7 @@ const REGISTRAR = {
             mensagens: { type: "array", items: { type: "integer" } }, titulo: { type: "string" }, tema: { type: "string" },
             prazo: { type: ["string", "null"] }, importancia: { type: "string", enum: ["alta", "media", "baixa"] },
             motivo: { type: "string" }, informativo: { type: "boolean" }, reconhecimento: { type: "boolean" },
+            extremo: { type: "boolean", description: "true só para o que não pode esperar nem uma hora: acidente ou risco à segurança, falta de energia grande, cobrança da diretoria com prazo hoje, Base Parelheiros muito abaixo da meta com cobrança, ou algo que pode virar prejuízo sério hoje." },
             fala: { type: "string", description: "Uma frase curta, como a Sol contaria isso em voz alta para o usuário, natural e jovem. Ex.: 'A Marina pediu no Teams o relatório de vendas até as 17h.'" },
             atualiza_tarefa_id: { type: ["integer", "null"] },
           },
@@ -574,9 +575,9 @@ async function processNew() {
         await sql`insert into sol.themes(name,sources,needs_action,notice_id,created_at) values(${it.tema}, ${fontes}, false, ${n.id}, ${now})`;
         continue;
       }
-      const [t] = await sql`insert into sol.tasks(title,source,sender,theme,due_at,importance,reason,created_at,item_ids,evidence)
+      const [t] = await sql`insert into sol.tasks(title,source,sender,theme,due_at,importance,reason,created_at,item_ids,evidence,extremo)
         values(${it.titulo}, ${src.source || "outlook"}, ${src.sender || ""}, ${it.tema}, ${due}, ${it.importancia}, ${it.motivo}, ${now},
-               ${JSON.stringify(it.mensagens || [])}, ${evidence}) returning *`;
+               ${JSON.stringify(it.mensagens || [])}, ${evidence}, ${!!it.extremo && it.importancia === "alta"}) returning *`;
       await sql`insert into sol.themes(name,sources,needs_action,task_id,created_at) values(${it.tema}, ${fontes}, true, ${t.id}, ${now})`;
       t.fala = String(it.fala || "").slice(0, 300);
       created.push(t);
@@ -599,6 +600,11 @@ const acoes = {
     const [t] = await sql`select * from sol.tasks where id=${id}`; if (!t) fail(404, "tarefa não encontrada");
     await sql`update sol.tasks set status='feita', done_at=${Date.now()} where id=${id}`;
     return { ok: true, titulo: t.title, no_prazo: !t.due_at || Date.now() <= t.due_at };
+  },
+  async descartar(id: number) {
+    const [t] = await sql`select * from sol.tasks where id=${id}`; if (!t) fail(404, "tarefa não encontrada");
+    await sql`update sol.tasks set status='descartada', done_at=${Date.now()} where id=${id}`;
+    return { ok: true, titulo: t.title };
   },
   async reabrir(id: number) { await sql`update sol.tasks set status='aberta', done_at=null where id=${id}`; return { ok: true }; },
   async adiar(id: number, para: string) {
@@ -652,6 +658,9 @@ Ferramentas: ver o dia, ler as mensagens recentes, buscar nas mensagens, criar, 
 - Responder (WhatsApp, Teams ou e-mail do Outlook, pela notificação): use responder_whatsapp com o nome do contato, do grupo ou de quem mandou o e-mail. Primeiro leia de volta para quem vai e o texto, e pergunte "Mando?". Só chame responder_whatsapp depois que ele confirmar (sim, manda, pode mandar). Se ele mudar o texto, confirme de novo.
 - Celular: navegar, abrir app, alarme, timer e música: faça direto e confirme em uma frase ("Abrindo o Waze para a base."). Ligar: confirme antes ("Ligo para Fulano?") e só ligue depois do sim. whatsapp_novo abre a conversa com o texto pronto; avise que ele precisa tocar em enviar (só responder_whatsapp envia sozinho).
 - Só diga que fez algo no celular se a ferramenta devolver ok: true; se der erro, diga que não deu e o motivo. Se vierem opções (vários contatos), pergunte qual.
+- E-mail novo: use celular com acao "email" (alvo = nome do contato ou endereço, assunto, texto). Antes, leia em uma frase para quem vai, o assunto e o resumo, e pergunte "Posso abrir para enviar?". Depois avise que o e-mail ficou pronto no Outlook e falta só tocar em enviar.
+- Tarefas: "não vou fazer", "desconsidera", "pode tirar" = descartar_tarefa (sai da lista e vai para o histórico). "Feito", "já resolvi" = concluir_tarefa. Pode passar vários ids de uma vez.
+- Sempre que algo precisar da autorização dele (enviar, ligar, apagar), pergunte em uma frase curta e espere o sim.
 - Agenda: para marcar reunião, visita ou compromisso use celular com acao "evento" (titulo em alvo, inicio ISO 8601, duracao_min e local se houver) e confirme em uma frase.
 - Clima: use a ferramenta clima e responda curto (temperatura, chuva, se leva guarda-chuva).
 - Só diga que mandou se responder_whatsapp devolver ok: true. Se der erro, diga claramente que NÃO foi e o motivo. Só dá para responder conversas que mandaram mensagem recentemente (a notificação precisa estar no celular).
@@ -661,18 +670,20 @@ const TOOLS = [
   { name: "ver_dia", description: "Agenda de hoje, tarefas abertas com prazo e avisos recentes.", input_schema: { type: "object", properties: {} } },
   { name: "buscar_mensagens", description: "Busca nos emails do Outlook, chats do Teams e mensagens do WhatsApp por palavras-chave.", input_schema: { type: "object", properties: { termo: { type: "string" } }, required: ["termo"] } },
   { name: "criar_tarefa", description: "Cria uma tarefa.", input_schema: { type: "object", properties: { titulo: { type: "string" }, prazo: { type: ["string", "null"], description: "ISO 8601 com fuso, ou null" }, importancia: { type: "string", enum: ["alta", "media", "baixa"] } }, required: ["titulo", "importancia"] } },
-  { name: "concluir_tarefa", description: "Marca uma tarefa como concluída.", input_schema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] } },
+  { name: "concluir_tarefa", description: "Marca uma ou mais tarefas como concluídas (saem da lista e vão para o histórico).", input_schema: { type: "object", properties: { id: { type: "integer" }, ids: { type: "array", items: { type: "integer" } } } } },
+  { name: "descartar_tarefa", description: "Tira da lista uma ou mais tarefas que ele decidiu não fazer ou desconsiderar (ficam só no histórico).", input_schema: { type: "object", properties: { id: { type: "integer" }, ids: { type: "array", items: { type: "integer" } } } } },
   { name: "adiar_tarefa", description: "Adia uma tarefa por decisão do usuário.", input_schema: { type: "object", properties: { id: { type: "integer" }, para: { type: "string", description: "uma_hora, amanha, segunda ou data ISO 8601" } }, required: ["id", "para"] } },
   { name: "fechar_dia", description: "Lista o que tinha prazo até hoje e continua aberto.", input_schema: { type: "object", properties: {} } },
   { name: "gestao", description: "Pausa (modo folga) ou retoma a leitura automática.", input_schema: { type: "object", properties: { ativa: { type: "boolean" } }, required: ["ativa"] } },
-  { name: "celular", description: "Faz ações no celular do usuário: ligar para um contato ou número, navegar até um endereço no Waze (ou Maps), abrir um aplicativo, criar alarme, iniciar timer, tocar música ou abrir uma conversa nova no WhatsApp com texto pronto ou criar um compromisso na agenda.", input_schema: { type: "object", properties: {
-    acao: { type: "string", enum: ["ligar", "navegar", "abrir_app", "alarme", "timer", "musica", "whatsapp_novo", "evento"] },
+  { name: "celular", description: "Faz ações no celular do usuário: ligar para um contato ou número, navegar até um endereço no Waze (ou Maps), abrir um aplicativo, criar alarme, iniciar timer, tocar música ou abrir uma conversa nova no WhatsApp com texto pronto, criar um compromisso na agenda ou deixar um e-mail novo pronto no Outlook.", input_schema: { type: "object", properties: {
+    acao: { type: "string", enum: ["ligar", "navegar", "abrir_app", "alarme", "timer", "musica", "whatsapp_novo", "evento", "email"] },
+    assunto: { type: "string", description: "email: assunto" },
     alvo: { type: "string", description: "ligar/whatsapp_novo: nome do contato ou número; navegar: endereço ou lugar; abrir_app: nome do app; musica: o que tocar; alarme/timer: rótulo opcional; evento: título do compromisso" },
     inicio: { type: "string", description: "evento: data e hora ISO 8601 com fuso" },
     duracao_min: { type: "number", description: "evento: duração em minutos (padrão 60)" },
     local: { type: "string", description: "evento: local (opcional)" },
     app: { type: "string", enum: ["waze", "maps"], description: "só para navegar (padrão waze)" },
-    texto: { type: "string", description: "whatsapp_novo: a mensagem" },
+    texto: { type: "string", description: "whatsapp_novo: a mensagem; email: o corpo do e-mail" },
     hora: { type: "string", description: "alarme: HH:MM" },
     minutos: { type: "number", description: "timer: duração em minutos" } }, required: ["acao"] } },
   { name: "clima", description: "Previsão do tempo agora e nos próximos dias (onde o usuário está, ou num lugar citado).", input_schema: { type: "object", properties: { lugar: { type: "string" } } } },
@@ -685,8 +696,8 @@ const TOOLS = [
 ];
 // Espera o celular confirmar que executou (ligação, Waze, WhatsApp…)
 async function esperarCelular(id: number, segundos = 20) {
-  for (let i = 0; i < segundos; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
+  for (let i = 0; i < segundos * 3; i++) {
+    await new Promise((r) => setTimeout(r, 330));
     const r = await getS<any>(`resp_${id}`);
     if (r) {
       await sql`delete from sol.settings where key=${`resp_${id}`}`;
@@ -730,7 +741,8 @@ const EXEC: Record<string, (i: any) => Promise<unknown>> = {
   },
   buscar_mensagens: async ({ termo }) => { const r = await searchMessages(termo); return r.length ? r : { resultado: "nada encontrado" }; },
   criar_tarefa: (i) => acoes.criar(i),
-  concluir_tarefa: ({ id }) => acoes.concluir(id),
+  concluir_tarefa: async ({ id, ids }) => Promise.all([...new Set([...(ids || []), ...(id ? [id] : [])])].map((i: number) => acoes.concluir(i).catch((e) => ({ id: i, erro: e.message })))),
+  descartar_tarefa: async ({ id, ids }) => Promise.all([...new Set([...(ids || []), ...(id ? [id] : [])])].map((i: number) => acoes.descartar(i).catch((e) => ({ id: i, erro: e.message })))),
   adiar_tarefa: ({ id, para }) => acoes.adiar(id, para),
   fechar_dia: async () => ({ abertos: await acoes.abertosHoje() }),
   lembrar: ({ texto, tipo }) => lembrar(texto, tipo, "voce"),
@@ -744,7 +756,7 @@ const EXEC: Record<string, (i: any) => Promise<unknown>> = {
   },
   celular: async (i) => {
     const acao = String(i.acao || "");
-    if (!["ligar", "navegar", "abrir_app", "alarme", "timer", "musica", "whatsapp_novo", "evento"].includes(acao)) return { erro: "ação desconhecida" };
+    if (!["ligar", "navegar", "abrir_app", "alarme", "timer", "musica", "whatsapp_novo", "evento", "email"].includes(acao)) return { erro: "ação desconhecida" };
     const id = await push({ tipo: "comando", nivel: "baixa", titulo: acao, texto: JSON.stringify(i).slice(0, 1500) });
     return await esperarCelular(id);
   },
@@ -769,7 +781,7 @@ const EXEC: Record<string, (i: any) => Promise<unknown>> = {
   gestao: async ({ ativa }) => { await setS("gestao", !!ativa); return { ok: true, gestao: ativa ? "ativa" : "modo folga" }; },
 };
 async function converse(texto: string) {
-  const rows = (await sql`select role,text from sol.chat order by id desc limit 12`).reverse();
+  const rows = (await sql`select role,text from sol.chat where at > ${Date.now() - 6 * HOUR} order by id desc limit 8`).reverse();
   const msgs: any[] = [];
   for (const r of rows) {
     const role = r.role === "eu" ? "user" : "assistant";
@@ -784,16 +796,16 @@ async function converse(texto: string) {
 Quando ele te ensinar algo sobre ele, a rotina, pessoas ou o que é ou não importante, use a ferramenta lembrar. Quando ele pedir para esquecer, use esquecer. Quando ele corrigir uma prioridade que você deu, lembre a correção.`
   const turns: Turn[] = msgs.map((m) => ({ role: m.role, text: m.content }));
   let res: any = null; const fontes: string[] = [];
-  for (let i = 0; i < 6; i++) {
-    try { res = await llm("conversa", system, turns, TOOLS, undefined, 1200); }
+  for (let i = 0; i < 4; i++) {
+    try { res = await llm("conversa", system, turns, TOOLS, undefined, 700); }
     catch (e) { if (!(e instanceof Limite)) throw e; res = { text: "Bati no limite gratuito da inteligência agora. Me chama de novo daqui a um minutinho?", calls: [] }; }
     if (!res.calls.length) break;
     turns.push({ role: "assistant", text: res.text, calls: res.calls, raw: res.raw });
-    for (const c of res.calls) {
-      let out: unknown;
-      try { out = EXEC[c.name] ? await EXEC[c.name](c.input || {}) : { erro: "ferramenta desconhecida" }; } catch (e) { out = { erro: (e as Error).message }; }
-      turns.push({ role: "tool", id: c.id, text: JSON.stringify(out).slice(0, 6000) });
-    }
+    // ferramentas em paralelo (antes era uma de cada vez)
+    const outs = await Promise.all(res.calls.map(async (c: Call) => {
+      try { return EXEC[c.name] ? await EXEC[c.name](c.input || {}) : { erro: "ferramenta desconhecida" }; } catch (e) { return { erro: (e as Error).message }; }
+    }));
+    res.calls.forEach((c: Call, k: number) => turns.push({ role: "tool", id: c.id, text: JSON.stringify(outs[k]).slice(0, 5000) }));
   }
   const raw = String(res?.text || "").trim();
   const humor = /^\s*#apoio/i.test(raw) ? "apoio" : /^\s*#elogio/i.test(raw) ? "elogio" : /^\s*#urgente/i.test(raw) ? "urgente" : null;
@@ -885,9 +897,10 @@ async function cycle(force = false) {
   let novas: any[] = [];
   if (await iaKey()) { try { novas = await processNew(); } catch (e) { log.triagemErro = (e as Error).message; if (e instanceof Limite) log.limite = true; } }
   log.novas = novas.length;
+  const pn = (await userName()).split(" ")[0];
   for (const t of novas.filter((t) => t.importance === "alta")) {
-    await push({ tipo: "alerta", nivel: "alta", id: t.id, titulo: t.title, texto: `${t.sender ? t.sender + " · " : ""}${SRC[t.source]} · ${prazoLabel(t.due_at)}. ${t.reason}`,
-      tom: "urgente", fala: `Atenção, coisa importante. ${t.fala || `${t.sender || "Chegou"} no ${SRC[t.source]}: ${t.title}.`} O prazo é ${prazoLabel(t.due_at).toLowerCase()}. Quer que eu faça algo?` });
+    await push({ tipo: "alerta", nivel: t.extremo ? "extremo" : "alta", id: t.id, titulo: t.title, texto: `${t.sender ? t.sender + " · " : ""}${SRC[t.source]} · ${prazoLabel(t.due_at)}. ${t.reason}`,
+      tom: "urgente", fala: `${pn ? pn + ", " : ""}${t.extremo ? "isso é urgente. " : ""}${t.fala || `${t.sender || "Chegou"} no ${SRC[t.source]}: ${t.title}.`} O prazo é ${prazoLabel(t.due_at).toLowerCase()}. Quer que eu faça algo?` });
     await sql`update sol.tasks set alerted=true where id=${t.id}`;
   }
   const outras = novas.filter((t) => t.importance !== "alta");
@@ -933,9 +946,10 @@ const SAUD: Record<string, (n: number, a: number, f: number, p: number) => [stri
 };
 async function today() {
   const d0 = startOfDay(), d1 = d0 + DAY;
-  const tarefas = (await sql`select * from sol.tasks where status='aberta' or (status='feita' and done_at>=${d0})
-      order by status='feita', case importance when 'alta' then 0 when 'media' then 1 else 2 end, coalesce(due_at, 9e15) limit 80`)
-    .map((t: any) => ({ id: t.id, titulo: t.title, origem: t.source, de: t.sender || "", prazo: prazoLabel(t.due_at), prazoMs: t.due_at || 0, importancia: t.importance, motivo: t.reason || "", feita: t.status === "feita", adiada: !!t.deferred, tema: t.theme || "", avaliacao: t.feedback || 0 }));
+  const mapa = (t: any) => ({ id: t.id, titulo: t.title, origem: t.source, de: t.sender || "", prazo: prazoLabel(t.due_at), prazoMs: t.due_at || 0, importancia: t.importance, motivo: t.reason || "", feita: t.status !== "aberta", status: t.status, extremo: !!t.extremo, adiada: !!t.deferred, tema: t.theme || "", avaliacao: t.feedback || 0, quandoMs: t.done_at || 0 });
+  const tarefas = (await sql`select * from sol.tasks where status='aberta'
+      order by extremo desc, case importance when 'alta' then 0 when 'media' then 1 else 2 end, coalesce(due_at, 9e15) limit 80`).map(mapa);
+  const historico = (await sql`select * from sol.tasks where status<>'aberta' and done_at>=${Date.now() - 7 * DAY} order by done_at desc limit 40`).map(mapa);
   const agenda = [
     ...(await sql`select * from sol.events where start_at>=${d0} and start_at<${d1} order by start_at`).map((e: any) => ({ inicio: hm(e.start_at), inicioMs: e.start_at, titulo: e.subject, tipo: /foco|focus/i.test(e.subject) ? "foco" : "reuniao", detalhe: e.online ? "Reunião no Teams" : "Compromisso" })),
     ...tarefas.filter((t) => !t.feita && t.prazoMs >= d0 && t.prazoMs < d1).map((t) => ({ inicio: hm(t.prazoMs), inicioMs: t.prazoMs, titulo: `Prazo: ${t.titulo}`, tipo: "prazo", detalhe: `${t.importancia === "alta" ? "Alta" : t.importancia === "media" ? "Média" : "Baixa"} · ${SRC[t.origem] || ""}` })),
@@ -948,12 +962,12 @@ async function today() {
   const avisos = (await sql`select * from sol.notices where created_at>=${Date.now() - 2 * DAY} order by id desc limit 30`)
     .map((n: any) => ({ id: n.id, titulo: n.title, origem: n.source, de: n.sender || "", importancia: n.importance, motivo: n.reason || "" }));
   const contagem = Object.fromEntries((await sql`select source, count(*) n from sol.items where received_at>=${d0} group by source`).map((r: any) => [r.source, Number(r.n)]));
-  const ab = tarefas.filter((t) => !t.feita && t.prazoMs && t.prazoMs < d1), feitas = tarefas.filter((t) => t.feita).length;
+  const ab = tarefas.filter((t) => t.prazoMs && t.prazoMs < d1), feitas = historico.filter((t) => t.status === "feita" && t.quandoMs >= d0).length;
   const ativa = await gestaoAtiva();
   const [titulo, texto] = ativa ? SAUD[period()](ab.length, ab.filter((t) => t.importancia === "alta").length, feitas, tarefas.filter((t) => !t.feita).length)
     : ["Modo folga", "Pausei a leitura e os alertas. Aproveite, eu cuido de tudo quando você voltar."];
   const aprendizado = (await sql`select texto from sol.memoria where ativo and fonte='aprendido' order by atualizado desc limit 3`).map((m: any) => m.texto);
-  return { agora: Date.now(), periodo: period(), saudacao: { titulo, texto }, gestao: { ativa, proximaLeitura: await getS("proxima_leitura", 0), ultimaLeitura: await getS("ultima_leitura", 0) }, contagem, agenda, tarefas, temas, avisos, aprendizado, rotina: (await getS("rotina", "")) || "" };
+  return { agora: Date.now(), nome: (await userName()).split(" ")[0], historico, periodo: period(), saudacao: { titulo, texto }, gestao: { ativa, proximaLeitura: await getS("proxima_leitura", 0), ultimaLeitura: await getS("ultima_leitura", 0) }, contagem, agenda, tarefas, temas, avisos, aprendizado, rotina: (await getS("rotina", "")) || "" };
 }
 
 /* ================= relatórios (painel) ================= */
@@ -1048,6 +1062,7 @@ on("POST", "/api/app/tarefas/:id/acao", "app", ({ params, body }) => {
   const id = Number(params.id);
   if (body.acao === "concluir") return acoes.concluir(id);
   if (body.acao === "reabrir") return acoes.reabrir(id);
+  if (body.acao === "descartar") return acoes.descartar(id);
   if (body.acao === "adiar") return acoes.adiar(id, body.para || "amanha");
   if (body.acao === "relevante" || body.acao === "irrelevante") return avaliar(id, body.acao === "relevante");
   return fail(400, "ação inválida");
@@ -1072,6 +1087,7 @@ on("POST", "/api/app/falar", "app", async ({ body }) => {
   const texto = String(body.texto || "").trim().slice(0, 600);
   if (!texto) fail(400, "texto vazio");
   if (body.registrar !== false) await sql`insert into sol.chat(role,text,at) values('sol', ${texto}, ${Date.now()})`;
+  if (body.so_registrar) return { ok: true }; // voz rápida: o celular fala sozinho, aqui só guarda na conversa
   return { audio: await speech(texto, String(body.tom || "") || null, body.voz) };
 });
 // WhatsApp: o app Android manda as mensagens que chegam nas notificações

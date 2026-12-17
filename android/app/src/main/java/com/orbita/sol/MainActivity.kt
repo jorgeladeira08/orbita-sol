@@ -67,6 +67,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -126,7 +133,8 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
         if (intent?.getIntExtra("aba", -1) == 2) tab = 2
         lifecycleScope.launch { tempo = Clima.buscar(this@MainActivity) }
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = Indigo, secondary = Coral, background = Color.White, surface = Color.White)) { Tela() }
+            MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(primary = Cor.Violeta, secondary = Cor.Laranja, background = Cor.Noite, surface = Cor.Fundo2,
+                onSurface = Cor.Texto, onBackground = Cor.Texto)) { Tela() }
         }
     }
 
@@ -161,7 +169,7 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
     private fun refresh() {
         if (!Prefs.configured(this)) return
         lifecycleScope.launch {
-            try { hoje = Api(this@MainActivity).hoje(); erro = null } catch (e: Exception) { erro = e.message }
+            try { hoje = Api(this@MainActivity).hoje().also { Prefs.setNome(this@MainActivity, it.nome) }; erro = null } catch (e: Exception) { erro = e.message }
         }
     }
 
@@ -194,7 +202,7 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
         if (vstate.isNotEmpty()) { voice.stopSpeaking(); vstate = ""; return }
         if (!granted(Manifest.permission.RECORD_AUDIO)) { perms.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); return }
         SolService.send(this, SolService.PAUSAR)
-        tab = 2; partial = ""
+        partial = ""
         lifecycleScope.launch { delay(200); voice.listen() }
     }
 
@@ -250,28 +258,38 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                 if (n % 1200 == 0) tempo = Clima.buscar(this@MainActivity)
             }
         }
-        val altas = hoje?.tarefas?.count { !it.feita && it.importancia == "alta" } ?: 0
-        Scaffold(
-            containerColor = Color.White,
-            bottomBar = {
-                NavigationBar(containerColor = Color.White) {
-                    listOf("Meu dia", "Alertas", "Conversar", "Ajustes").forEachIndexed { i, label ->
-                        NavigationBarItem(
-                            selected = tab == i,
-                            onClick = { tab = i; if (i == 2) loadChat() },
-                            icon = { Box(Modifier.size(width = 22.dp, height = 4.dp).background(if (tab == i) Coral else Color.Transparent, RoundedCornerShape(2.dp))) },
-                            label = { Text(if (i == 1 && altas > 0) "$label ($altas)" else label, fontWeight = FontWeight.Bold, fontSize = 12.sp) },
-                        )
-                    }
-                }
-            },
-        ) { pad ->
-            Column(Modifier.padding(pad).fillMaxSize()) {
-                Header(now)
-                Box(Modifier.weight(1f)) {
-                    when (tab) { 0 -> Dia(now); 1 -> Alertas(); 2 -> Conversa(); else -> Ajustes() }
-                }
+        val extremo = hoje?.tarefas?.any { it.extremo } == true
+        Box(Modifier.fillMaxSize()) {
+            Aurora(alerta = extremo)
+            Box(Modifier.fillMaxSize().systemBarsPadding()) {
+                when (tab) { 2 -> Conversa(); 3 -> MaterialTheme(colorScheme = lightColorScheme(primary = Indigo, secondary = Coral, background = Color.White, surface = Color.White)) {
+                    Box(Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 96.dp).clip(RoundedCornerShape(30.dp)).background(Panel)) { Ajustes() } }
+                    else -> Dia(now) }
+                Navegacao(Modifier.align(Alignment.BottomCenter))
             }
+        }
+    }
+
+    /** Barra flutuante de vidro, com a Sol (microfone) no meio. */
+    @Composable
+    private fun Navegacao(modifier: Modifier) {
+        val pulso = rememberInfiniteTransition(label = "orb")
+        val k by pulso.animateFloat(0f, 1f, infiniteRepeatable(tween(1400), RepeatMode.Reverse), label = "k")
+        Row(modifier.padding(bottom = 14.dp).vidro(40.dp).background(Color(0xB30A0F24)).padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            @Composable fun item(i: Int, t: String) = Text(t, color = if (tab == i) Cor.Texto else Cor.Texto2, fontSize = 13.sp,
+                fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Medium,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(if (tab == i) Color(0x22FFFFFF) else Color.Transparent)
+                    .clickable { tab = i; if (i == 2) loadChat() }.padding(horizontal = 14.dp, vertical = 10.dp))
+            item(0, "Hoje")
+            val ativo = vstate.isNotEmpty()
+            Box(Modifier.size(54.dp).clip(CircleShape)
+                .background(Brush.radialGradient(listOf(if (ativo) Cor.Laranja else Cor.Violeta, Cor.Ciano.copy(alpha = .4f + .3f * k))))
+                .clickable { talk() }, contentAlignment = Alignment.Center) {
+                Text(if (ativo) "■" else "🎙", fontSize = 20.sp, color = Color.White)
+            }
+            item(2, "Conversa")
+            item(3, "Ajustes")
         }
     }
 
@@ -354,14 +372,15 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
 
     @Composable
     private fun Dia(now: Long) {
-        val h = hoje ?: run { Vazio(); return }
-        DiaTela(h, now, AcoesDia(
-            concluir = { t -> acao(t.id, "concluir"); toast("Feito! ✓ ${t.titulo}") },
+        val h = hoje ?: run { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(erro ?: if (Prefs.configured(this@MainActivity)) "Conectando…" else "Vamos configurar? Abra Ajustes.", color = Cor.Texto2) }; return }
+        DiaTela(h, now, tempo, vstate, AcoesDia(
+            concluir = { t -> acao(t.id, "concluir"); toast("Feito! Foi para o histórico.") },
+            descartar = { t -> acao(t.id, "descartar"); toast("Tirei da lista. Fica só no histórico.") },
             reabrir = { t -> acao(t.id, "reabrir") },
-            adiar = { t, para -> acao(t.id, "adiar", para); toast(if (para == "uma_hora") "Te lembro daqui a 1 hora" else "Adiado. Fica para depois.") },
+            adiar = { t, para -> acao(t.id, "adiar", para); toast(if (para == "uma_hora") "Te lembro daqui a 1 hora" else "Adiado para amanhã.") },
             avaliar = { t, util -> avaliar(t, util) },
-            temaParaTarefa = { id -> temaTarefa(id) },
-            falar = { tab = 2; talk() },
+            falar = { talk() },
+            gestao = { on -> setGestao(on) },
         ))
     }
 
@@ -422,14 +441,15 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
             LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (chat.isEmpty()) item {
-                    Text("Toque no microfone e peça o que quiser: como está meu dia, o que a Marina pediu, pesquise algo na internet, crie ou adie tarefas.", color = Mut)
+                    Text("Toque no microfone e peça o que quiser: como está meu dia, responde o grupo da base, manda um e-mail para a Marina, marca reunião amanhã às 9.", color = Cor.Texto2)
                 }
                 items(chat) { m ->
                     val eu = m.quem == "eu"
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (eu) Arrangement.End else Arrangement.Start) {
-                        Column(Modifier.widthIn(max = 300.dp).background(if (eu) Indigo else Panel, RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 9.dp)) {
-                            Text(m.texto, color = if (eu) Color.White else Ink, fontSize = 15.sp)
-                            Text((if (eu) "Você" else "Sol") + " · " + m.hora, fontSize = 11.sp, color = if (eu) Color(0xFFC9CBEE) else Mut)
+                        Column((if (eu) Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).background(Brush.linearGradient(listOf(Cor.Violeta, Color(0xFF4B3BD1))))
+                                else Modifier.widthIn(max = 300.dp).vidro(22.dp)).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text(m.texto, color = Cor.Texto, fontSize = 15.sp)
+                            Text((if (eu) "Você" else "Sol") + " · " + m.hora, fontSize = 11.sp, color = Cor.Texto2)
                         }
                     }
                 }
@@ -437,10 +457,10 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
             if (vstate.isNotEmpty()) {
                 Text(
                     when (vstate) { "ouvindo" -> "Tô ouvindo… $partial"; "pensando" -> "Pensando…"; else -> "Falando… (toque no botão para parar)" },
-                    Modifier.fillMaxWidth().background(Indigo).padding(12.dp), color = Color.White, fontWeight = FontWeight.Bold,
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).vidro(50.dp).padding(12.dp), color = Cor.Texto, fontWeight = FontWeight.Bold,
                 )
             }
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 92.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = txt, onValueChange = { txt = it }, modifier = Modifier.weight(1f),
                     placeholder = { Text("Fale ou digite para a Sol") }, maxLines = 3, shape = RoundedCornerShape(22.dp))
                 if (txt.isBlank()) {
@@ -702,16 +722,38 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                     fontSize = 13.sp, color = Mut)
             }
 
+            item { Secao("Jeito da Sol") }
+            item {
+                var rapida by remember { mutableStateOf(Prefs.vozRapida(ctx)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Resposta rápida", fontWeight = FontWeight.Bold, color = Ink)
+                        Text("Fala com a voz do celular, na hora. Desligado: voz natural (Leda), mas demora alguns segundos.", fontSize = 12.sp, color = Mut)
+                    }
+                    Switch(checked = rapida, onCheckedChange = { rapida = it; Prefs.setVozRapida(ctx, it) })
+                }
+            }
+            item {
+                var reun by remember { mutableStateOf(Prefs.avisoReuniao(ctx)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Avisar reunião 10 minutos antes", fontWeight = FontWeight.Bold, color = Ink)
+                        Text("Ela fala, mesmo com o celular bloqueado (no silencioso, vira só um aviso). Para pegar as reuniões do Outlook: Outlook › Configurações › sua conta › Sincronizar calendários.", fontSize = 12.sp, color = Mut)
+                    }
+                    Switch(checked = reun, onCheckedChange = { reun = it; Prefs.setAvisoReuniao(ctx, it) })
+                }
+            }
+
             item { Secao("Alertas") }
             item { OutlinedButton(onClick = { openFullScreenSettings() }) { Text("Permitir alerta em tela cheia") } }
             item { OutlinedButton(onClick = { askBattery() }) { Text("Não economizar bateria com a Sol") } }
             item {
                 OutlinedButton(onClick = {
-                    Notifier.show(ctx, mapOf("nivel" to "alta", "titulo" to "Teste de alerta", "texto" to "É assim que a Sol chama sua atenção."))
-                }) { Text("Testar alerta alto") }
+                    Notifier.show(ctx, mapOf("nivel" to "extremo", "titulo" to "Teste de alerta vermelho", "texto" to "É assim que a Sol chama sua atenção para um tema extremo."))
+                }) { Text("Testar alerta vermelho") }
             }
             item {
-                Text("O alerta alto toca o som curto da Sol no volume de alarme, então aparece mesmo com o celular no silencioso. Média e baixa chegam como notificação comum.",
+                Text("Tela vermelha só para tema extremo (segurança, falta de energia grande, cobrança da diretoria para hoje). Assunto importante ela te fala; o resto fica quieto aqui no app, sem encher de notificação.",
                     fontSize = 13.sp, color = Mut)
             }
 

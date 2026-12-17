@@ -113,8 +113,8 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
             })
         }
     }
@@ -124,9 +124,15 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
     /** Manda o texto para a Sol e fala a resposta. */
     fun ask(text: String, speak: Boolean = true) {
         listener.onState("pensando")
+        val rapida = Prefs.vozRapida(ctx)
+        // se demorar, ela avisa que está fazendo (como uma pessoa faria), em vez de ficar muda
+        val aviso = Runnable { if (speak) falarRapido(listOf("Só um instante.", "Já vejo isso.", "Deixa comigo, um segundo.", "Tô vendo aqui.").random()) }
+        main.postDelayed(aviso, 2300)
         scope.launch {
             try {
-                val r = JSONObject(Api(ctx).post("/api/app/sol", JSONObject().put("texto", text).put("audio", speak).put("voz", Prefs.voz(ctx))))
+                val r = try {
+                    JSONObject(Api(ctx).post("/api/app/sol", JSONObject().put("texto", text).put("audio", speak && !rapida).put("voz", Prefs.voz(ctx))))
+                } finally { main.removeCallbacks(aviso) }
                 val reply = r.optString("texto")
                 val fontesArr = r.optJSONArray("fontes")
                 val fontes = if (fontesArr == null) emptyList() else (0 until fontesArr.length()).map { fontesArr.getString(it) }
@@ -181,19 +187,33 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
         t.setSpeechRate(rate); t.setPitch(pitch)
         t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {}
-            override fun onDone(id: String?) { main.post { listener.onDone() } }
+            override fun onDone(id: String?) { if (id != "aviso") main.post { listener.onDone() } }
             @Deprecated("Deprecated in Java")
-            override fun onError(id: String?) { main.post { listener.onDone() } }
+            override fun onError(id: String?) { if (id != "aviso") main.post { listener.onDone() } }
         })
         listener.onState("falando")
         t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sol")
     }
 
-    /** Recado falado (fone/carro): a Sol conta a novidade com a voz neural e depois fica ouvindo a sua resposta. */
+    /** Frase curta enquanto ela trabalha (não encerra a conversa). */
+    private fun falarRapido(texto: String) {
+        val t = tts ?: return
+        if (!ttsReady) return
+        runCatching { t.setAudioAttributes(Audio.atributos()) }
+        escolherVozFeminina(t)
+        t.speak(texto, TextToSpeech.QUEUE_FLUSH, null, "aviso")
+    }
+
+    /** Recado falado: a Sol conta a novidade e depois fica ouvindo a sua resposta. */
     fun falar(texto: String, tom: String) {
         seguimento = false
         continuar = false
         listener.onState("falando")
+        if (Prefs.vozRapida(ctx)) { // voz do celular: começa na hora
+            continuar = true; perguntou = texto.trim().endsWith("?")
+            scope.launch { runCatching { Api(ctx).postRapido("/api/app/falar", JSONObject().put("texto", texto).put("so_registrar", true), 8) } }
+            speakLocal(texto, tom); return
+        }
         scope.launch {
             val r = Api(ctx).postRapido("/api/app/falar", JSONObject().put("texto", texto).put("tom", tom).put("voz", Prefs.voz(ctx)), 10)
             val audio = runCatching { JSONObject(r ?: "{}").optString("audio") }.getOrDefault("")

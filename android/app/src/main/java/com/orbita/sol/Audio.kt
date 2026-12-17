@@ -26,6 +26,13 @@ object Audio {
         am(c).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in tipos }
     }.getOrDefault(false)
 
+    /** Ela pode falar sozinha agora? Com fone/carro sempre; no alto-falante só se o celular não estiver no silencioso/vibrar e sem ligação em andamento. */
+    fun podeFalar(c: Context): Boolean = runCatching {
+        val am = am(c)
+        if (am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION) return false
+        foneConectado(c) || am.ringerMode == AudioManager.RINGER_MODE_NORMAL
+    }.getOrDefault(false)
+
     /** Atributos para a voz da Sol: no Bluetooth vai pelo canal de chamada (fone/carro), senão pelo de assistente. */
     fun atributos(): AudioAttributes = AudioAttributes.Builder()
         .setUsage(if (noFone) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_ASSISTANT)
