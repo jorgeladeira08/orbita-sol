@@ -90,6 +90,17 @@
 
         <!-- Lê o WhatsApp pelas notificações (o usuário libera em Ajustes) -->
         <service
+            android:name=".Acessibilidade"
+            android:exported="true"
+            android:label="Sol: enviar por você"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/acessibilidade" />
+        </service>
+
+        <service
             android:name=".WhatsAppListener"
             android:exported="true"
             android:label="Sol: ler WhatsApp"

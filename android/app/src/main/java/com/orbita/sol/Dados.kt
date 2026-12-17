@@ -40,6 +40,8 @@ object Prefs {
     val VOZES = listOf("Leda" to "Jovem e leve", "Aoede" to "Descontraída", "Zephyr" to "Brilhante", "Laomedeia" to "Animada",
         "Despina" to "Suave", "Kore" to "Firme", "Achernar" to "Doce", "Sulafat" to "Calorosa")
     /** Voz rápida = voz do próprio celular (responde na hora). Desligada = voz natural do Gemini (mais bonita, demora alguns segundos). */
+    fun envioAutomatico(c: Context) = sp(c).getBoolean("envioAuto", true)
+    fun setEnvioAutomatico(c: Context, on: Boolean) = sp(c).edit().putBoolean("envioAuto", on).apply()
     fun nome(c: Context) = sp(c).getString("nome", "") ?: ""
     fun setNome(c: Context, n: String) { if (n.isNotBlank()) sp(c).edit().putString("nome", n).apply() }
     fun avisoReuniao(c: Context) = sp(c).getBoolean("avisoReuniao", true)

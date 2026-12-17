@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Sol</string>
+    <string name="acess_desc">Deixa a Sol tocar em "Enviar" no Outlook e no WhatsApp, só depois que você autorizar por voz ("pode mandar"). Ela age uma única vez por pedido, só nesses apps, e não guarda nada do que aparece na tela.</string>
 </resources>

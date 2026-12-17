@@ -255,8 +255,13 @@ object Celular {
             putExtra(Intent.EXTRA_SUBJECT, assunto); putExtra(Intent.EXTRA_TEXT, texto)
             if (instalado(c, "com.microsoft.office.outlook")) setPackage("com.microsoft.office.outlook")
         }
+        val outlook = i.`package` == "com.microsoft.office.outlook"
+        val armado = para != null && outlook && Acessibilidade.armar(c, "com.microsoft.office.outlook")
         val r = abrir(c, i)
-        return if (!r.ok) r else Res(true, if (para != null) "e-mail para $para pronto no Outlook; falta tocar em enviar"
+        if (!r.ok) { Acessibilidade.desarmar(); return r }
+        if (armado) return if (Acessibilidade.esperar(15)) Res(true, "e-mail enviado para $para")
+            else Res(false, "abri o e-mail para $para no Outlook, mas não consegui tocar em enviar; falta ele tocar")
+        return Res(true, if (para != null) "e-mail para $para pronto no Outlook; falta tocar em enviar (o envio automático está desligado)"
             else "e-mail pronto no Outlook, mas não achei o endereço de $alvo nos contatos: falta escolher o destinatário e tocar em enviar")
     }
 
@@ -268,7 +273,12 @@ object Celular {
         val (nome, num) = lista.firstOrNull { norm(it.first) == norm(alvo) } ?: lista.first()
         var d = num.filter { it.isDigit() }
         if (d.length in 10..11) d = "55$d"
-        val r = abrir(c, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$d?text=${Uri.encode(texto)}")).apply { if (instalado(c, "com.whatsapp")) setPackage("com.whatsapp") })
-        return if (r.ok) Res(true, "conversa com $nome aberta com o texto pronto; falta tocar em enviar") else r
+        val pkg = if (instalado(c, "com.whatsapp")) "com.whatsapp" else if (instalado(c, "com.whatsapp.w4b")) "com.whatsapp.w4b" else null
+        val armado = pkg != null && texto.isNotBlank() && Acessibilidade.armar(c, pkg)
+        val r = abrir(c, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$d?text=${Uri.encode(texto)}")).apply { if (pkg != null) setPackage(pkg) })
+        if (!r.ok) { Acessibilidade.desarmar(); return r }
+        if (armado) return if (Acessibilidade.esperar(15)) Res(true, "mensagem enviada para $nome no WhatsApp")
+            else Res(false, "abri a conversa com $nome com o texto pronto, mas não consegui tocar em enviar; falta ele tocar")
+        return Res(true, "conversa com $nome aberta com o texto pronto; falta tocar em enviar (o envio automático está desligado)")
     }
 }

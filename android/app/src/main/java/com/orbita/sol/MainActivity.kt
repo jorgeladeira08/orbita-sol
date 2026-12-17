@@ -744,6 +744,24 @@ class MainActivity : ComponentActivity(), SolVoice.Listener {
                 }
             }
 
+            item {
+                var ativa by remember { mutableStateOf(Acessibilidade.ativa(ctx)) }
+                var auto by remember { mutableStateOf(Prefs.envioAutomatico(ctx)) }
+                LaunchedEffect(Unit) { while (true) { delay(2000); ativa = Acessibilidade.ativa(ctx) } }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Enviar por mim (e-mail e WhatsApp)", fontWeight = FontWeight.Bold, color = Ink)
+                        Text(if (ativa) "Ligado ✓ Depois do seu \"pode mandar\", ela toca em Enviar sozinha." else "Falta liberar a acessibilidade da Sol (passo a passo abaixo).", fontSize = 12.sp, color = if (ativa) Ok else Mut)
+                    }
+                    Switch(checked = auto, onCheckedChange = { auto = it; Prefs.setEnvioAutomatico(ctx, it); ativa = Acessibilidade.ativa(ctx) })
+                }
+                if (!Acessibilidade.ativa(ctx) && auto) {
+                    OutlinedButton(onClick = { runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } }) { Text("Abrir Acessibilidade") }
+                    Text("1. Toque em Abrir Acessibilidade › Apps instalados › Sol: enviar por você › ligar.\n2. Se aparecer \"configuração restrita\": Configurações › Apps › Sol › ⋮ › Permitir configurações restritas, e repita o passo 1.",
+                        fontSize = 12.sp, color = Mut)
+                }
+            }
+
             item { Secao("Alertas") }
             item { OutlinedButton(onClick = { openFullScreenSettings() }) { Text("Permitir alerta em tela cheia") } }
             item { OutlinedButton(onClick = { askBattery() }) { Text("Não economizar bateria com a Sol") } }
