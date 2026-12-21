@@ -107,7 +107,7 @@ class WhatsAppListener : NotificationListenerService() {
                 if (origem == "whatsapp" && m.dataMimeType?.startsWith("image/") == true && m.dataUri != null)
                     Imagens.daNotificacao(this, null, m.dataUri, de, grupo, m.text?.toString()?.takeUnless { FOTO.matches(it.trim()) }, m.timestamp)
                 else if (origem == "whatsapp" && FOTO_TEM.containsMatchIn(m.text?.toString().orEmpty()) && m === style.messages.last())
-                    imagemDaNotificacao(n)?.let { Imagens.daNotificacao(this, it, null, de, grupo, m.text?.toString()?.replace(FOTO_TEM, "")?.trim(), m.timestamp) }
+                    Imagens.daNotificacao(this, imagemDaNotificacao(n), null, de, grupo, m.text?.toString()?.replace(FOTO_TEM, "")?.trim(), m.timestamp)
                 add(novas, origem, de, m.text?.toString()?.takeUnless { FOTO.matches(it.trim()) }, m.timestamp, grupo, null)
             }
         } else {

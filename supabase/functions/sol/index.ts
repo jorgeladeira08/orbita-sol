@@ -660,6 +660,8 @@ Ferramentas: ver o dia, ler as mensagens recentes, buscar nas mensagens, criar, 
 - Só diga que fez algo no celular se a ferramenta devolver ok: true; se der erro, diga que não deu e o motivo. Se vierem opções (vários contatos), pergunte qual.
 - E-mail novo: use celular com acao "email" (alvo = nome do contato ou endereço, assunto, texto bem escrito, cordial e assinado com o primeiro nome dele). Antes, leia em uma frase para quem vai, o assunto e o resumo, e pergunte "Mando?". Só chame depois do sim: o celular abre o Outlook e envia sozinho. Diga "Enviado." só se o resultado disser enviado; se disser que falta tocar em enviar, avise isso; se vierem opções de contato, pergunte qual.
 - Tarefas: "não vou fazer", "desconsidera", "pode tirar" = descartar_tarefa (sai da lista e vai para o histórico). "Feito", "já resolvi" = concluir_tarefa. Pode passar vários ids de uma vez.
+- Nomes de contato: o reconhecimento de voz erra nomes ("Biel", "Bia", "Bier" no lugar de "Luiz Bie Enel"). Se a memória tiver um contato parecido com o nome falado, use o nome exato salvo. Se o celular responder com opções de contatos parecidos, pergunte em uma frase "Você quer dizer <opção>?" e, com o sim, chame de novo com esse nome exato.
+- Se o resultado disser que o envio automático está desligado, avise em uma frase que ficou pronto para ele tocar em enviar e que, para eu enviar sozinha, é preciso ligar em Ajustes › Enviar por mim.
 - Sempre que algo precisar da autorização dele (enviar, ligar, apagar), pergunte em uma frase curta e espere o sim.
 - Agenda: para marcar reunião, visita ou compromisso use celular com acao "evento" (titulo em alvo, inicio ISO 8601, duracao_min e local se houver) e confirme em uma frase.
 - Clima: use a ferramenta clima e responda curto (temperatura, chuva, se leva guarda-chuva).
@@ -832,7 +834,8 @@ const ESTILO: Record<string, string> = {
   leve: "Diga de forma jovem, tranquila e leve",
 };
 const TTS_MODELOS = ["gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
-function wav(pcm: Uint8Array, rate = 24000) {
+function wav(pcm0: Uint8Array, rate = 24000) {
+  const pcm = new Uint8Array(pcm0.length + Math.round(rate * 0.45) * 2); pcm.set(pcm0, 0); // fim em silêncio: o carro/fone não corta a última palavra
   const h = new DataView(new ArrayBuffer(44));
   const w = (o: number, s: string) => { for (let i = 0; i < s.length; i++) h.setUint8(o + i, s.charCodeAt(i)); };
   w(0, "RIFF"); h.setUint32(4, 36 + pcm.length, true); w(8, "WAVE"); w(12, "fmt "); h.setUint32(16, 16, true); h.setUint16(20, 1, true);
@@ -852,7 +855,7 @@ async function speech(text: string, mood: string | null, voz?: string): Promise<
     for (const m of TTS_MODELOS) {
       try {
         const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
-          method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": gem.k }, signal: AbortSignal.timeout(8000),
+          method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": gem.k }, signal: AbortSignal.timeout(15000),
           body: JSON.stringify({
             contents: [{ parts: [{ text }] }], // só a fala: instruções de estilo acabavam sendo lidas em voz alta
             generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
@@ -869,7 +872,11 @@ async function speech(text: string, mood: string | null, voz?: string): Promise<
         const mime = String(part.inlineData.mimeType || "");
         if (/wav/i.test(mime)) return part.inlineData.data;
         const rate = Number(mime.match(/rate=(\d+)/)?.[1] || 24000);
-        return b64(wav(unb64(part.inlineData.data), rate));
+        const pcm = unb64(part.inlineData.data);
+        // às vezes o modelo devolve a fala cortada: se o áudio for curto demais para o texto, tenta o próximo modelo
+        const dur = pcm.length / 2 / rate, esperado = text.length * 0.058;
+        if (text.length > 40 && dur < esperado * 0.55 && m !== TTS_MODELOS[TTS_MODELOS.length - 1]) continue;
+        return b64(wav(pcm, rate));
       } catch { /* lento: tenta o próximo */ }
     }
   }

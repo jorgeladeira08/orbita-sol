@@ -21,6 +21,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.Normalizer
 import kotlin.math.abs
@@ -116,31 +117,62 @@ object Celular {
         catch (e: Exception) { Res(false, if (bolha) "o Android bloqueou: ${e.message}" else "falta permitir \"Aparecer sobre outros apps\" para a Sol (app › Ajustes)") }
     }
 
-    /** Procura o contato pelo nome (aceita apelido parcial) e devolve nome + número. */
-    private fun contato(c: Context, nome: String): Pair<List<Pair<String, String>>, String?> {
+    private fun lev(a: String, b: String): Int {
+        val d = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = d[0]; d[0] = i
+            for (j in 1..b.length) { val t = d[j]; d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1); prev = t }
+        }
+        return d[b.length]
+    }
+    private fun razao(a: String, b: String) = if (a.isEmpty() || b.isEmpty()) 0.0 else 1.0 - lev(a, b).toDouble() / maxOf(a.length, b.length)
+
+    /** Quanto um nome falado (às vezes mal reconhecido: "Luiz Bier") parece com o nome salvo ("Luiz Bie Enel"). 0..1 */
+    fun parecido(falado: String, salvo: String): Double {
+        val q = norm(falado).split(" ").filter { it.isNotEmpty() }; val n = norm(salvo).split(" ").filter { it.isNotEmpty() }
+        if (q.isEmpty() || n.isEmpty()) return 0.0
+        if (q.all { a -> n.any { it.startsWith(a) } }) return 1.0
+        val qj = q.joinToString(""); val nj = n.joinToString("")
+        var parcial = razao(qj, nj)
+        if (nj.length > qj.length) for (i in 0..(nj.length - qj.length)) parcial = maxOf(parcial, razao(qj, nj.substring(i, i + qj.length)) * .93)
+        val porPalavra = q.map { a -> n.maxOf { razao(a, it.take(maxOf(a.length, minOf(it.length, a.length + 2)))) } }.average()
+        return maxOf(parcial, porPalavra * .95)
+    }
+
+    /** Procura o contato pelo nome (aceita apelido e erro de pronúncia) e devolve nome + número, do mais parecido ao menos. */
+    private fun contato(c: Context, nome: String): Pair<List<Triple<String, String, Double>>, String?> {
         val digitos = nome.filter { it.isDigit() || it == '+' }
-        if (digitos.count { it.isDigit() } >= 8) return listOf(nome to digitos) to null
-        if (!tem(c, Manifest.permission.READ_CONTACTS)) return emptyList<Pair<String, String>>() to "falta permitir os contatos para a Sol (app › Ajustes)"
-        val alvo = norm(nome).split(" ").filter { it.length >= 2 }
-        val achados = mutableMapOf<String, String>()
+        if (digitos.count { it.isDigit() } >= 8) return listOf(Triple(nome, digitos, 1.0)) to null
+        if (!tem(c, Manifest.permission.READ_CONTACTS)) return emptyList<Triple<String, String, Double>>() to "falta permitir os contatos para a Sol (app › Ajustes)"
+        val achados = mutableMapOf<String, Triple<String, String, Double>>()
         c.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
             arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, null)?.use { cur ->
             while (cur.moveToNext()) {
                 val dn = cur.getString(0) ?: continue; val num = cur.getString(1) ?: continue
-                val n = norm(dn).split(" ")
-                if (alvo.all { a -> n.any { it.startsWith(a) } }) achados.putIfAbsent(dn, num)
+                val p = parecido(nome, dn)
+                if (p >= .6 && (achados[dn]?.third ?: 0.0) < p) achados[dn] = Triple(dn, num, p)
             }
         }
-        return achados.toList() to null
+        return achados.values.sortedByDescending { it.third } to null
+    }
+
+    /** Decide: um contato claro, ou opções parecidas para a Sol perguntar "você quer dizer…?". */
+    private fun escolher(alvo: String, lista: List<Triple<String, String, Double>>): Pair<Triple<String, String, Double>?, Res?> {
+        if (lista.isEmpty()) return null to Res(false, "não achei \"$alvo\" nos contatos")
+        val exatos = lista.filter { it.third >= .999 }
+        if (exatos.size == 1) return exatos[0] to null
+        if (exatos.size > 1) return (exatos.firstOrNull { norm(it.first) == norm(alvo) } ?: return null to Res(false, "achei mais de um contato com esse nome", exatos.take(5).map { it.first })) to null
+        val top = lista[0]; val seg = lista.getOrNull(1)?.third ?: 0.0
+        if (top.third >= .88 && top.third - seg >= .08) return top to null
+        return null to Res(false, "não achei exatamente \"$alvo\"; os contatos mais parecidos são estes, pergunte qual", lista.take(4).map { it.first })
     }
 
     @SuppressLint("MissingPermission")
     private fun ligar(c: Context, alvo: String): Res {
         val (lista, erro) = contato(c, alvo)
         if (erro != null) return Res(false, erro)
-        if (lista.isEmpty()) return Res(false, "não achei \"$alvo\" nos contatos")
-        if (lista.size > 1 && lista.none { norm(it.first) == norm(alvo) }) return Res(false, "achei mais de um contato", lista.take(5).map { it.first })
-        val (nome, num) = lista.firstOrNull { norm(it.first) == norm(alvo) } ?: lista.first()
+        val (esc, r0) = escolher(alvo, lista); if (esc == null) return r0!!
+        val (nome, num) = esc.first to esc.second
         if (!tem(c, Manifest.permission.CALL_PHONE)) return Res(false, "falta permitir ligações para a Sol (app › Ajustes)")
         c.getSystemService(TelecomManager::class.java).placeCall(Uri.fromParts("tel", num, null), Bundle())
         return Res(true, "ligando para $nome")
@@ -227,57 +259,64 @@ object Celular {
         }
     }
 
-    /** E-mail novo pronto no Outlook (para, assunto e texto preenchidos); falta só ele tocar em enviar. */
+    /** E-mail novo no Outlook: acha o endereço nos contatos ou, se não tiver, deixa o próprio Outlook completar pelo nome (catálogo da empresa). */
     private fun email(c: Context, alvo: String, assunto: String, texto: String): Res {
         var para = alvo.trim().takeIf { it.contains("@") }
-        var opcoes = emptyList<String>()
         if (para == null && alvo.isNotBlank() && tem(c, Manifest.permission.READ_CONTACTS)) {
-            val chaves = norm(alvo).split(" ").filter { it.length >= 2 }
-            val achados = linkedMapOf<String, String>()
+            val achados = linkedMapOf<String, Pair<String, Double>>()
             c.contentResolver.query(ContactsContract.CommonDataKinds.Email.CONTENT_URI,
                 arrayOf(ContactsContract.CommonDataKinds.Email.DISPLAY_NAME_PRIMARY, ContactsContract.CommonDataKinds.Email.ADDRESS), null, null, null)?.use { cur ->
                 while (cur.moveToNext()) {
                     val dn = cur.getString(0) ?: continue; val ad = cur.getString(1) ?: continue
-                    val n = norm(dn).split(" ") + norm(ad.substringBefore("@")).split(" ")
-                    if (chaves.all { k -> n.any { it.startsWith(k) } }) achados.putIfAbsent(ad.lowercase(), dn)
+                    val p = maxOf(parecido(alvo, dn), parecido(alvo, ad.substringBefore("@").replace('.', ' ')))
+                    if (p >= .6) achados[ad.lowercase()] = dn to maxOf(p, achados[ad.lowercase()]?.second ?: 0.0)
                 }
             }
-            val corp = achados.keys.filter { it.endsWith("@enel.com") }
-            when {
-                corp.size == 1 -> para = corp.first()
-                achados.size == 1 -> para = achados.keys.first()
-                achados.size > 1 -> opcoes = achados.map { "${it.value} <${it.key}>" }.take(6)
-            }
+            val ord = achados.entries.sortedByDescending { it.value.second + if (it.key.endsWith("@enel.com")) .02 else 0.0 }
+            val top = ord.firstOrNull(); val seg = ord.getOrNull(1)?.value?.second ?: 0.0
+            if (top != null && top.value.second >= .88 && top.value.second - seg >= .05) para = top.key
+            else if (top != null && top.value.second >= .88) return Res(false, "achei mais de um e-mail parecido, pergunte qual", ord.take(5).map { "${it.value.first} <${it.key}>" })
         }
-        if (opcoes.isNotEmpty()) return Res(false, "achei mais de um contato com esse nome", opcoes)
-        val i = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+        val outlook = instalado(c, "com.microsoft.office.outlook")
+        val uri = Uri.parse("mailto:" + (para?.let { Uri.encode(it, "@.") } ?: "") + "?subject=" + Uri.encode(assunto) + "&body=" + Uri.encode(texto))
+        val i = Intent(Intent.ACTION_SENDTO, uri).apply {
             if (para != null) putExtra(Intent.EXTRA_EMAIL, arrayOf(para))
             putExtra(Intent.EXTRA_SUBJECT, assunto); putExtra(Intent.EXTRA_TEXT, texto)
-            if (instalado(c, "com.microsoft.office.outlook")) setPackage("com.microsoft.office.outlook")
+            if (outlook) setPackage("com.microsoft.office.outlook")
         }
-        val outlook = i.`package` == "com.microsoft.office.outlook"
-        val armado = para != null && outlook && Acessibilidade.armar(c, "com.microsoft.office.outlook")
+        // sem endereço: a Sol digita o nome no "Para" e escolhe a sugestão do Outlook (só se houver uma que bata com o nome)
+        val armado = outlook && Acessibilidade.armar(c, "com.microsoft.office.outlook", if (para == null) alvo else null)
         val r = abrir(c, i)
         if (!r.ok) { Acessibilidade.desarmar(); return r }
-        if (armado) return if (Acessibilidade.esperar(15)) Res(true, "e-mail enviado para $para")
-            else Res(false, "abri o e-mail para $para no Outlook, mas não consegui tocar em enviar; falta ele tocar")
+        val ok = armado && Acessibilidade.esperar(22)
+        val escolhido = Acessibilidade.ultimoDestinatario
+        val opcoes = Acessibilidade.ultimasOpcoes
+        diag(c, "envio_email", "acess=${Acessibilidade.ativa(c)} armado=$armado enviou=$ok para=${para ?: "(nome) $alvo"} escolhido=$escolhido opcoes=${opcoes.size}")
+        if (ok) return Res(true, "e-mail enviado para ${para ?: escolhido ?: alvo}")
+        if (armado && opcoes.isNotEmpty()) return Res(false, "o Outlook sugeriu mais de uma pessoa para \"$alvo\"; o e-mail ficou aberto; pergunte qual", opcoes)
+        if (armado) return Res(false, "abri o e-mail${para?.let { " para $it" } ?: ""} no Outlook, mas não consegui ${if (para == null) "escolher o destinatário e " else ""}enviar; falta ele conferir e tocar em enviar")
         return Res(true, if (para != null) "e-mail para $para pronto no Outlook; falta tocar em enviar (o envio automático está desligado)"
-            else "e-mail pronto no Outlook, mas não achei o endereço de $alvo nos contatos: falta escolher o destinatário e tocar em enviar")
+            else "e-mail pronto no Outlook sem destinatário (não achei o endereço de $alvo e o envio automático está desligado)")
+    }
+
+    private fun diag(c: Context, evento: String, detalhe: String) {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { runCatching { Api(c).diagnostico(evento, detalhe) } }
     }
 
     private fun whatsNovo(c: Context, alvo: String, texto: String): Res {
         val (lista, erro) = contato(c, alvo)
         if (erro != null) return Res(false, erro)
-        if (lista.isEmpty()) return Res(false, "não achei \"$alvo\" nos contatos")
-        if (lista.size > 1 && lista.none { norm(it.first) == norm(alvo) }) return Res(false, "achei mais de um contato", lista.take(5).map { it.first })
-        val (nome, num) = lista.firstOrNull { norm(it.first) == norm(alvo) } ?: lista.first()
+        val (esc, r0) = escolher(alvo, lista); if (esc == null) return r0!!
+        val (nome, num) = esc.first to esc.second
         var d = num.filter { it.isDigit() }
         if (d.length in 10..11) d = "55$d"
         val pkg = if (instalado(c, "com.whatsapp")) "com.whatsapp" else if (instalado(c, "com.whatsapp.w4b")) "com.whatsapp.w4b" else null
         val armado = pkg != null && texto.isNotBlank() && Acessibilidade.armar(c, pkg)
         val r = abrir(c, Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$d?text=${Uri.encode(texto)}")).apply { if (pkg != null) setPackage(pkg) })
         if (!r.ok) { Acessibilidade.desarmar(); return r }
-        if (armado) return if (Acessibilidade.esperar(15)) Res(true, "mensagem enviada para $nome no WhatsApp")
+        val ok = armado && Acessibilidade.esperar(15)
+        diag(c, "envio_whatsapp", "acess=${Acessibilidade.ativa(c)} armado=$armado enviou=$ok nome=$nome")
+        if (armado) return if (ok) Res(true, "mensagem enviada para $nome no WhatsApp")
             else Res(false, "abri a conversa com $nome com o texto pronto, mas não consegui tocar em enviar; falta ele tocar")
         return Res(true, "conversa com $nome aberta com o texto pronto; falta tocar em enviar (o envio automático está desligado)")
     }

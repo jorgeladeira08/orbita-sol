@@ -75,7 +75,9 @@ object Imagens {
     fun daNotificacao(c: Context, bmp: Bitmap?, uri: Uri?, de: String, grupo: String?, legenda: String?, quando: Long) {
         val ctx = c.applicationContext
         scope.launch {
-            val jpg = preparar(bmp ?: uri?.let { ler(ctx, it) }) ?: return@launch
+            val img = bmp ?: uri?.let { ler(ctx, it) }
+            if (img == null) diag(ctx, "imagem_sem_arquivo", "de=$de grupo=$grupo uri=${uri != null} galeria=${permitidoGaleria(ctx)}")
+            val jpg = preparar(img) ?: return@launch
             sp(ctx).edit().putLong("ultimaNotif", System.currentTimeMillis()).apply()
             guardar(ctx, jpg, JSONObject().put("origem", "whatsapp").put("de", de).put("quando", quando)
                 .apply { if (grupo != null) put("conversa", grupo); if (!legenda.isNullOrBlank()) put("legenda", legenda) })
@@ -112,6 +114,13 @@ object Imagens {
         }
     }
 
+    private var ultimoDiag = 0L
+    private fun diag(c: Context, ev: String, det: String) {
+        if (System.currentTimeMillis() - ultimoDiag < 10 * 60_000) return
+        ultimoDiag = System.currentTimeMillis()
+        scope.launch { runCatching { Api(c).diagnostico(ev, det) } }
+    }
+
     fun enviar(c: Context) {
         val ctx = c.applicationContext
         scope.launch {
@@ -122,7 +131,7 @@ object Imagens {
                     if (!img.exists()) { j.delete(); continue }
                     if (System.currentTimeMillis() - j.lastModified() > 3 * 86_400_000L) { j.delete(); img.delete(); continue }
                     val meta = JSONObject(j.readText()).put("imagem", Base64.encodeToString(img.readBytes(), Base64.NO_WRAP))
-                    runCatching { Api(ctx).post("/api/app/imagem", meta) }.getOrElse { return@launch } // sem internet: tenta depois
+                    runCatching { Api(ctx).post("/api/app/imagem", meta) }.getOrElse { diag(ctx, "imagem_falha", it.message ?: "erro"); return@launch } // tenta depois
                     j.delete(); img.delete()
                 }
             } finally { lock.unlock() }

@@ -127,11 +127,11 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
         val rapida = Prefs.vozRapida(ctx)
         // se demorar, ela avisa que está fazendo (como uma pessoa faria), em vez de ficar muda
         val aviso = Runnable { if (speak) falarRapido(listOf("Só um instante.", "Já vejo isso.", "Deixa comigo, um segundo.", "Tô vendo aqui.").random()) }
-        main.postDelayed(aviso, 2300)
+        main.postDelayed(aviso, 5000) // só quando demora de verdade
         scope.launch {
             try {
                 val r = try {
-                    JSONObject(Api(ctx).post("/api/app/sol", JSONObject().put("texto", text).put("audio", speak && !rapida).put("voz", Prefs.voz(ctx))))
+                    JSONObject(Api(ctx).post("/api/app/sol", JSONObject().put("texto", text).put("audio", false)))
                 } finally { main.removeCallbacks(aviso) }
                 val reply = r.optString("texto")
                 val fontesArr = r.optJSONArray("fontes")
@@ -140,8 +140,12 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
                 listener.onReply(reply, fontes)
                 if (!speak) { listener.onDone(); return@launch }
                 continuar = true // depois de falar, fica ouvindo a continuação
-                val audio = if (r.isNull("audio")) "" else r.optString("audio")
-                if (audio.isNotEmpty()) playMp3(Base64.decode(audio, Base64.DEFAULT))
+                if (rapida || reply.isBlank()) { speakLocal(reply, r.optString("humor")); return@launch }
+                // voz Leda: gera o áudio agora (a resposta em texto já chegou, então não há "espera" falso)
+                val v = Api(ctx).postRapido("/api/app/falar", JSONObject().put("texto", reply).put("tom", r.optString("humor").ifBlank { "normal" })
+                    .put("voz", Prefs.voz(ctx)).put("registrar", false), 18)
+                val audio = runCatching { JSONObject(v ?: "{}").optString("audio") }.getOrDefault("")
+                if (audio.isNotEmpty() && audio != "null") runCatching { playMp3(Base64.decode(audio, Base64.DEFAULT)) }.onFailure { speakLocal(reply, r.optString("humor")) }
                 else speakLocal(reply, r.optString("humor"))
             } catch (e: Exception) {
                 continuar = false
@@ -159,7 +163,7 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
         player = MediaPlayer().apply {
             setAudioAttributes(Audio.atributos())
             setDataSource(f.absolutePath)
-            setOnCompletionListener { listener.onDone(); it.release(); if (player === it) player = null }
+            setOnCompletionListener { mp -> main.postDelayed({ listener.onDone() }, folga()); mp.release(); if (player === mp) player = null }
             setOnErrorListener { mp, _, _ -> listener.onDone(); mp.release(); if (player === mp) player = null; true }
             prepare()
             start()
@@ -187,13 +191,16 @@ class SolVoice(private val ctx: Context, private val scope: CoroutineScope, priv
         t.setSpeechRate(rate); t.setPitch(pitch)
         t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {}
-            override fun onDone(id: String?) { if (id != "aviso") main.post { listener.onDone() } }
+            override fun onDone(id: String?) { if (id != "aviso") main.postDelayed({ listener.onDone() }, folga()) }
             @Deprecated("Deprecated in Java")
             override fun onError(id: String?) { if (id != "aviso") main.post { listener.onDone() } }
         })
         listener.onState("falando")
         t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sol")
     }
+
+    /** Bluetooth (carro/fone) ainda está tocando o fim do áudio quando o Android avisa que acabou. */
+    private fun folga(): Long = if (Audio.foneConectado(ctx)) 900L else 250L
 
     /** Frase curta enquanto ela trabalha (não encerra a conversa). */
     private fun falarRapido(texto: String) {
